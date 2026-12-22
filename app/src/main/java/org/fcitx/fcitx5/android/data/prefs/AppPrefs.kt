@@ -12,6 +12,8 @@ import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.InputFeedbacks.InputFeedbackMode
+import org.fcitx.fcitx5.android.data.voice.VoiceRecognitionMode
+import org.fcitx.fcitx5.android.data.voice.VoiceSentenceModel
 import org.fcitx.fcitx5.android.input.candidates.expanded.ExpandedCandidateStyle
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesMode
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesOrientation
@@ -277,6 +279,24 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
 
     }
 
+    inner class Voice : ManagedPreferenceCategory(R.string.voice_input, sharedPreferences) {
+        val mode = enumList(
+            R.string.voice_mode,
+            "voice_mode",
+            VoiceRecognitionMode.Sentence
+        )
+        val sentenceModel = enumList(
+            R.string.voice_model,
+            "voice_sentence_model",
+            VoiceSentenceModel.V2
+        ) { mode.getValue() == VoiceRecognitionMode.Sentence }
+        val removeDisfluency = switch(
+            R.string.voice_remove_disfluency,
+            "voice_remove_disfluency",
+            false
+        ) { mode.getValue() == VoiceRecognitionMode.Sentence }
+    }
+
     inner class Candidates :
         ManagedPreferenceCategory(R.string.candidates_window, sharedPreferences) {
         val mode = enumList(
@@ -387,6 +407,7 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
 
     val internal = Internal().register()
     val keyboard = Keyboard().register()
+    val voice = Voice().register()
     val candidates = Candidates().register()
     val clipboard = Clipboard().register()
     val symbols = Symbols().register()

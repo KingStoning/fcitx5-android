@@ -40,6 +40,7 @@ import org.fcitx.fcitx5.android.input.picker.emoticonPicker
 import org.fcitx.fcitx5.android.input.picker.symbolPicker
 import org.fcitx.fcitx5.android.input.popup.PopupComponent
 import org.fcitx.fcitx5.android.input.preedit.PreeditComponent
+import org.fcitx.fcitx5.android.input.voice.VoiceInputComponent
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
 import org.fcitx.fcitx5.android.utils.unset
 import org.fcitx.fcitx5.android.utils.windowManager
@@ -110,6 +111,7 @@ class InputView(
     private val symbolPicker = symbolPicker()
     private val emojiPicker = emojiPicker()
     private val emoticonPicker = emoticonPicker()
+    private val voiceInput = VoiceInputComponent()
 
     private fun setupScope() {
         scope += this@InputView.wrapToUniqueComponent()
@@ -127,6 +129,7 @@ class InputView(
         scope += windowManager
         scope += kawaiiBar
         scope += horizontalCandidate
+        scope += voiceInput
         broadcaster.onScopeSetupFinished(scope)
     }
 
@@ -259,6 +262,11 @@ class InputView(
                 endToStartOf(rightPaddingSpace)
                 bottomOfParent()
             })
+            add(voiceInput.view, lParams {
+                below(kawaiiBar.view)
+                above(bottomPaddingSpace)
+                centerHorizontally()
+            })
         }
 
         updateKeyboardSize()
@@ -336,6 +344,13 @@ class InputView(
         }
     }
 
+    /**
+     * called when [InputView] is about to hide
+     */
+    fun finishInput() {
+        voiceInput.cancel()
+    }
+
     override fun onStartHandleFcitxEvent() {
         val inputPanelData = fcitx.runImmediately { inputPanelCached }
         val inputMethodEntry = fcitx.runImmediately { inputMethodEntryCached }
@@ -383,6 +398,7 @@ class InputView(
     }
 
     override fun onDetachedFromWindow() {
+        voiceInput.cancel()
         advancedPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         keyboardPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         // clear DynamicScope, implies that InputView should not be attached again after detached.

@@ -120,6 +120,20 @@ object ClipboardManager : ClipboardManager.OnPrimaryClipChangedListener,
         updateItemCount()
     }
 
+    /**
+     * Permanently remove entries with exactly the same [text], eg. secrets that user has just pasted
+     */
+    suspend fun forget(text: String) {
+        val ids = listOfNotNull(
+            clbDao.find(text, sensitive = false),
+            clbDao.find(text, sensitive = true)
+        ).map { it.id }
+        if (ids.isEmpty()) return
+        clbDao.markAsDeleted(*ids.toIntArray())
+        clbDao.realDelete()
+        updateItemCount()
+    }
+
     suspend fun deleteAll(skipPinned: Boolean = true): IntArray {
         val ids = if (skipPinned) {
             clbDao.findUnpinnedIds()

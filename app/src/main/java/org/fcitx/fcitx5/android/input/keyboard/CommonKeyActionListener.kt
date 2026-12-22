@@ -180,6 +180,8 @@ class CommonKeyActionListener :
                             toggleIme()
                         }
                         SpaceLongPressBehavior.ShowPicker -> showInputMethodPicker()
+                        // handled by HoldListener of space key, see VoiceInputComponent
+                        SpaceLongPressBehavior.VoiceInput -> {}
                     }
                 }
                 else -> {}

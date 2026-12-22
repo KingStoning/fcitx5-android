@@ -45,6 +45,32 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    enum class HoldResult {
+        /** not interested, continue with [OnLongClickListener] */
+        Ignored,
+
+        /** not available at the moment, the key should behave as if there's no long press at all */
+        Rejected,
+
+        /** long press was handled, nothing would happen on release */
+        Handled,
+
+        /** started, [HoldListener.onHoldMove] and [HoldListener.onHoldEnd] will be called */
+        Started
+    }
+
+    /**
+     * Press and hold gesture, takes precedence over [OnLongClickListener].
+     * Requires [longPressEnabled]
+     */
+    interface HoldListener {
+        fun onHoldStart(): HoldResult
+        fun onHoldMove(x: Float, y: Float)
+
+        /** always called exactly once after [HoldResult.Started] */
+        fun onHoldEnd(cancelled: Boolean)
+    }
+
     private val lifecycleScope by lazy {
         findViewTreeLifecycleOwner()?.lifecycleScope!!
     }
@@ -59,6 +85,9 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
 
     @Volatile
     var longPressFeedbackEnabled = true
+
+    var holdListener: HoldListener? = null
+    private var holding = false
 
     @Volatile
     private var repeatStarted = false
@@ -136,8 +165,15 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
         // double tap state should be preserved on touch up
     }
 
+    private fun endHold(cancelled: Boolean) {
+        if (!holding) return
+        holding = false
+        holdListener?.onHoldEnd(cancelled)
+    }
+
     fun cancelGestures() {
         isPressed = false
+        endHold(cancelled = true)
         resetState()
         // reset double tap state on cancel
         if (doubleTapEnabled) {
@@ -162,10 +198,19 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
                     longPressJob?.cancel()
                     longPressJob = lifecycleScope.launch {
                         delay(longPressDelay.toLong())
+                        val holdResult = holdListener?.onHoldStart() ?: HoldResult.Ignored
+                        if (holdResult == HoldResult.Rejected) return@launch
                         if (longPressFeedbackEnabled) {
                             InputFeedbacks.hapticFeedback(this@CustomGestureView, true)
                         }
-                        longPressTriggered = performLongClick()
+                        when (holdResult) {
+                            HoldResult.Started -> {
+                                holding = true
+                                longPressTriggered = true
+                            }
+                            HoldResult.Handled -> longPressTriggered = true
+                            else -> longPressTriggered = performLongClick()
+                        }
                     }
                 }
                 if (repeatEnabled) {
@@ -190,6 +235,8 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
             MotionEvent.ACTION_UP -> {
                 isPressed = false
                 InputFeedbacks.hapticFeedback(this, longPress = true, keyUp = true)
+                // longPressTriggered is true when holding, so it won't be treated as click
+                endHold(cancelled = false)
                 dispatchGestureEvent(GestureType.Up, event.x, event.y)
                 val shouldPerformClick = !(touchMovedOutside ||
                         longPressTriggered ||
@@ -217,6 +264,10 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
             MotionEvent.ACTION_MOVE -> {
                 if (!isEnabled) return false
                 drawableHotspotChanged(x, y)
+                if (holding) {
+                    holdListener?.onHoldMove(x, y)
+                    return true
+                }
                 if (!touchMovedOutside && !pointInView(x, y)) {
                     touchMovedOutside = true
                     if (longPressEnabled) {

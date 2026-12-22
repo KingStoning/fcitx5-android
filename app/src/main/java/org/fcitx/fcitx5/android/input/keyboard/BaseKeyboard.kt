@@ -69,6 +69,12 @@ abstract class BaseKeyboard(
 
     var popupActionListener: PopupActionListener? = null
 
+    var spaceHoldListener: CustomGestureView.HoldListener? = null
+        set(value) {
+            field = value
+            spaceKeys.forEach { it.holdListener = value }
+        }
+
     private val selectionSwipeThreshold = dp(10f)
     private val inputSwipeThreshold = dp(36f)
 
