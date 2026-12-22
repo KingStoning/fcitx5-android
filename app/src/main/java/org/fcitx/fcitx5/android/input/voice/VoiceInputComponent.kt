@@ -177,6 +177,7 @@ class VoiceInputComponent : UniqueViewComponent<VoiceInputComponent, View>(),
             }
             // no suspension point here, so it's still the same editor when recording started
             reset()
+            text = VoiceResultText.removeTrailingFullStop(text)
             if (text.isNotBlank()) {
                 commonKeyActionListener.listener.onKeyAction(
                     KeyAction.CommitAction(text), KeyActionListener.Source.Keyboard
