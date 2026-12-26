@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.ui.main.settings.behavior
 
+import android.os.Bundle
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
@@ -34,6 +35,12 @@ class GlideTypingSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstan
         RimeSchemeReader(File(requireContext().getExternalFilesDir(null), RimeSchemeReader.RIME_DIR))
     }
 
+    override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+        super.onCreatePreferences(savedInstanceState, rootKey)
+        // it's looked up by key immediately, which throws unless the screen has been set
+        resetPreference.dependency = prefs.enabled.key
+    }
+
     override fun onPreferenceUiCreated(screen: PreferenceScreen) {
         schemePreference = Preference(screen.context).apply {
             setup(
@@ -55,8 +62,6 @@ class GlideTypingSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstan
             setup(getString(R.string.glide_adapt_reset)) { confirmReset() }
         }
         screen.addPreference(resetPreference)
-        // registered by key, so they have to be in the same screen already
-        resetPreference.dependency = prefs.enabled.key
         screen.addPreference(Preference(screen.context).apply {
             setup(
                 getString(R.string.glide_about),
