@@ -10,6 +10,10 @@
 #include <fcitx/addoninstance.h>
 #include <fcitx-utils/i18n.h>
 
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "androidfrontend_public.h"
 #include "inputcontextcache.h"
 
@@ -29,8 +33,18 @@ public:
     void updateInputPanel(const Text &preedit, const Text &auxUp, const Text &auxDown, const std::vector<CandidateActionEntity> &tabs);
     void releaseInputContext(int uid);
     void updatePagedCandidate(const PagedCandidateEntity &paged);
+    void updateStatusArea();
+    [[nodiscard]] int pagingMode() const { return pagingMode_; }
 
     void keyEvent(const Key &key, bool isRelease, int timestamp);
+    /**
+     * Send up to [erase] BackSpace, but only while there's something to erase in the composition,
+     * followed by [keys]. Clients only see the final state.
+     *
+     * @param expected if present, do nothing unless it matches the signature of current composition
+     * @return signature of the new composition, std::nullopt if nothing was done or [keys] didn't fit
+     */
+    std::optional<std::string> replaceComposition(const std::optional<std::string> &expected, int erase, const std::vector<Key> &keys);
     void forwardKey(const Key &key, bool isRelease);
     bool selectCandidate(int idx);
     bool isInputPanelEmpty();
@@ -64,6 +78,7 @@ public:
 
 private:
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, keyEvent);
+    FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, replaceComposition);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, selectCandidate);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, isInputPanelEmpty);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, resetInputContext);

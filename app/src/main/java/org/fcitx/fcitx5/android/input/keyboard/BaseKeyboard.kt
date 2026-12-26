@@ -7,6 +7,7 @@ package org.fcitx.fcitx5.android.input.keyboard
 import android.content.Context
 import android.graphics.Rect
 import android.view.MotionEvent
+import android.view.View
 import androidx.annotation.CallSuper
 import androidx.annotation.DrawableRes
 import androidx.constraintlayout.widget.ConstraintLayout
@@ -20,6 +21,10 @@ import org.fcitx.fcitx5.android.data.InputFeedbacks
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.data.theme.Theme
+import org.fcitx.fcitx5.android.input.glide.GlideListener
+import org.fcitx.fcitx5.android.input.glide.GlidePoints
+import org.fcitx.fcitx5.android.input.glide.GlideTracker
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView.GestureType
 import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView.OnGestureListener
 import org.fcitx.fcitx5.android.input.popup.PopupAction
@@ -74,6 +79,20 @@ abstract class BaseKeyboard(
             field = value
             spaceKeys.forEach { it.holdListener = value }
         }
+
+    /** glide typing is only possible when it's set and [canGlide] */
+    var glideListener: GlideListener? = null
+
+    protected open val canGlide = false
+
+    /** not null as long as glide typing takes care of current touch sequence */
+    private var activeGlideListener: GlideListener? = null
+
+    private val glideTracker = GlideTracker()
+
+    private val letterKeys = arrayOfNulls<KeyView>(26)
+
+    private var letterLayout: GlideLayout? = null
 
     private val selectionSwipeThreshold = dp(10f)
     private val inputSwipeThreshold = dp(36f)
@@ -156,6 +175,9 @@ abstract class BaseKeyboard(
                 is BackspaceKey -> InputFeedbacks.SoundEffect.Delete
                 is ReturnKey -> InputFeedbacks.SoundEffect.Return
                 else -> InputFeedbacks.SoundEffect.Standard
+            }
+            if (def is AlphabetKey) {
+                letterKeys[def.character[0].lowercaseChar() - 'a'] = this
             }
             if (def is SpaceKey) {
                 spaceKeys.add(this)
@@ -347,7 +369,15 @@ abstract class BaseKeyboard(
         }
     }
 
-    private class TouchTarget(val view: KeyView, val hitRect: Rect)
+    /**
+     * @param forwardMoves whether the key gets [MotionEvent.ACTION_MOVE]. If not, it can only be
+     * tapped or long pressed.
+     */
+    private class TouchTarget(
+        val view: KeyView,
+        val hitRect: Rect,
+        var forwardMoves: Boolean = true
+    )
 
     /**
      * HashMap of [PointerId (Int)][MotionEvent.getPointerId] to [TouchTarget]
@@ -362,6 +392,102 @@ abstract class BaseKeyboard(
             onPopupAction(PopupAction.DismissAction(keyView.id))
         }
         touchTargets.clear()
+        activeGlideListener?.let {
+            if (glideTracker.glide != null) it.onGlideCancel()
+            glideTracker.clear()
+        }
+        activeGlideListener = null
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        letterLayout = null
+    }
+
+    private fun createLetterLayout(): GlideLayout? {
+        val x = FloatArray(letterKeys.size)
+        val y = FloatArray(letterKeys.size)
+        var minWidth = Float.MAX_VALUE
+        var minHeight = Float.MAX_VALUE
+        letterKeys.forEachIndexed { i, view ->
+            val row = view?.parent as? View ?: return null
+            // the part that belongs to `expandKeypressArea` isn't visible
+            val left = view.width * view.layoutMarginLeft
+            val right = view.width * (1f - view.layoutMarginRight)
+            x[i] = row.left + view.left + (left + right) / 2
+            y[i] = row.top + (view.top + view.bottom) / 2f
+            minWidth = minOf(minWidth, right - left)
+            minHeight = minOf(minHeight, view.height.toFloat())
+        }
+        if (minWidth <= 0f || minHeight <= 0f) return null
+        return GlideLayout(x, y, minWidth, minHeight)
+    }
+
+    /** a pointer went down, [target] is null if it's not on any key */
+    private fun trackGlideDown(event: MotionEvent, pointerIndex: Int, target: TouchTarget?) {
+        val listener = activeGlideListener ?: return
+        val layout = letterLayout ?: return
+        glideTracker.beforeDown()?.let { listener.onGlideEnd(it, layout) }
+        if (target == null || target.view !in letterKeys) return
+        target.forwardMoves = false
+        val key = target.hitRect.run {
+            GlideTracker.Key(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+        }
+        glideTracker.down(
+            event.getPointerId(pointerIndex), key, layout.keyWidth,
+            event.getX(pointerIndex), event.getY(pointerIndex), event.eventTime
+        )
+    }
+
+    private fun trackGlideMove(event: MotionEvent, pointerIndex: Int) {
+        val listener = activeGlideListener ?: return
+        val layout = letterLayout ?: return
+        val pid = event.getPointerId(pointerIndex)
+        val wasGliding = glideTracker.state(pid) == GlideTracker.State.Glide
+        fun track(x: Float, y: Float, time: Long) {
+            if (glideTracker.move(pid, x, y, time)) {
+                releaseTouchTarget(pid)
+                glideTracker.glide?.let { listener.onGlideStart(it, layout) }
+            } else if (glideTracker.state(pid) == GlideTracker.State.Glide) {
+                listener.onGlideMove(x, y)
+            }
+        }
+        for (h in 0 until event.historySize) {
+            track(
+                event.getHistoricalX(pointerIndex, h),
+                event.getHistoricalY(pointerIndex, h),
+                event.getHistoricalEventTime(h)
+            )
+        }
+        track(event.getX(pointerIndex), event.getY(pointerIndex), event.eventTime)
+        if (wasGliding) {
+            glideTracker.glide?.let { listener.onGlideUpdate(it) }
+        } else if (glideTracker.hasMoved(pid)) {
+            touchTargets[pid]?.let { if (!it.forwardMoves) it.view.cancelPendingLongPress() }
+        }
+    }
+
+    private fun trackGlideUp(event: MotionEvent, pointerIndex: Int) {
+        val listener = activeGlideListener ?: return
+        val layout = letterLayout ?: return
+        val pid = event.getPointerId(pointerIndex)
+        val x = event.getX(pointerIndex)
+        val y = event.getY(pointerIndex)
+        val wasGliding = glideTracker.state(pid) == GlideTracker.State.Glide
+        val path = glideTracker.up(pid, x, y, event.eventTime) ?: return
+        if (!wasGliding) {
+            // short ones may turn out to be a glide only now
+            releaseTouchTarget(pid)
+            listener.onGlideStart(GlidePoints().apply { add(x, y, event.eventTime) }, layout)
+        }
+        listener.onGlideEnd(path, layout)
+    }
+
+    /** the key won't get any event of this pointer again */
+    private fun releaseTouchTarget(pointerId: Int) {
+        val keyView = touchTargets.remove(pointerId)?.view ?: return
+        keyView.cancelGestures()
+        onPopupAction(PopupAction.DismissAction(keyView.id))
     }
 
     private fun findTouchTarget(event: MotionEvent, pointerIndex: Int): TouchTarget? {
@@ -402,17 +528,26 @@ abstract class BaseKeyboard(
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         // intercept ACTION_DOWN and all following events will go to parent's onTouchEvent
-        return if (vivoKeypressWorkaround && ev.actionMasked == MotionEvent.ACTION_DOWN) true
-        else super.onInterceptTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val listener = glideListener?.takeIf { canGlide && it.isGlideAvailable() }
+            if (listener != null || activeGlideListener != null) {
+                releaseAllTouchTargets()
+                if (listener != null && letterLayout == null) letterLayout = createLetterLayout()
+                activeGlideListener = listener?.takeIf { letterLayout != null }
+            }
+            if (vivoKeypressWorkaround || activeGlideListener != null) return true
+        }
+        return super.onInterceptTouchEvent(ev)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (vivoKeypressWorkaround) {
+        if (vivoKeypressWorkaround || activeGlideListener != null) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    releaseAllTouchTargets()
+                    if (activeGlideListener == null) releaseAllTouchTargets()
                     val pid = event.getPointerId(0)
                     val target = findTouchTarget(event, 0) ?: return false
+                    trackGlideDown(event, 0, target)
                     touchTargets[pid] = target
                     dispatchMotionEventToTarget(event, MotionEvent.ACTION_DOWN, 0, target)
                     return true
@@ -420,7 +555,9 @@ abstract class BaseKeyboard(
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     val i = event.actionIndex
                     val pid = event.getPointerId(i)
-                    val target = findTouchTarget(event, i) ?: return true
+                    val target = findTouchTarget(event, i)
+                    trackGlideDown(event, i, target)
+                    if (target == null) return true
                     touchTargets[pid] = target
                     dispatchMotionEventToTarget(event, MotionEvent.ACTION_DOWN, i, target)
                     return true
@@ -428,7 +565,8 @@ abstract class BaseKeyboard(
                 MotionEvent.ACTION_MOVE -> {
                     for (i in 0 until event.pointerCount) {
                         val pid = event.getPointerId(i)
-                        val target = touchTargets[pid] ?: continue
+                        trackGlideMove(event, i)
+                        val target = touchTargets[pid]?.takeIf { it.forwardMoves } ?: continue
                         dispatchMotionEventToTarget(event, MotionEvent.ACTION_MOVE, i, target)
                     }
                     return true
@@ -436,6 +574,7 @@ abstract class BaseKeyboard(
                 MotionEvent.ACTION_POINTER_UP -> {
                     val i = event.actionIndex
                     val pid = event.getPointerId(i)
+                    trackGlideUp(event, i)
                     val target = touchTargets[pid] ?: return true
                     dispatchMotionEventToTarget(event, MotionEvent.ACTION_UP, i, target)
                     touchTargets.remove(pid)
@@ -443,6 +582,7 @@ abstract class BaseKeyboard(
                 }
                 MotionEvent.ACTION_UP -> {
                     val pid = event.getPointerId(0)
+                    trackGlideUp(event, 0)
                     val target = touchTargets[pid]
                     if (target == null) {
                         releaseAllTouchTargets()
@@ -453,6 +593,14 @@ abstract class BaseKeyboard(
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    if (!vivoKeypressWorkaround) {
+                        // other keys should behave as if there's no custom dispatching
+                        for (i in 0 until event.pointerCount) {
+                            val target = touchTargets[event.getPointerId(i)]
+                                ?.takeIf { it.view !in letterKeys } ?: continue
+                            dispatchMotionEventToTarget(event, MotionEvent.ACTION_CANCEL, i, target)
+                        }
+                    }
                     releaseAllTouchTargets()
                     return true
                 }
@@ -471,6 +619,15 @@ abstract class BaseKeyboard(
 
     @CallSuper
     protected open fun onPopupAction(action: PopupAction) {
+        if (activeGlideListener != null && action is PopupAction.ShowKeyboardAction) {
+            // from now on this pointer selects something in the popup keyboard
+            touchTargets.forEach { (pid, target) ->
+                if (target.view.id == action.viewId) {
+                    glideTracker.claim(pid)
+                    target.forwardMoves = true
+                }
+            }
+        }
         popupActionListener?.onPopupAction(action)
     }
 

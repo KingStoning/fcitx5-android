@@ -52,6 +52,18 @@ interface FcitxAPI {
 
     suspend fun sendKey(sym: KeySym, states: KeyStates, code: Int = 0, up: Boolean = false, timestamp: Int = -1)
 
+    /**
+     * Modify current composition with virtual [KeyStates] in one go, only the final state would
+     * be sent to [eventFlow]. BackSpace is never sent when there's no composition (any more).
+     *
+     * @param expected result of a previous call: do nothing if composition has changed since then
+     * @param erase how many BackSpace to send at most
+     * @param keys ASCII characters to type after that
+     * @return signature of the new composition (empty if there isn't one), null if nothing was done
+     * or input method didn't take all of [keys]: it's still loading, or the composition is too long
+     */
+    suspend fun replaceComposition(expected: String?, erase: Int, keys: String): String?
+
     suspend fun select(idx: Int): Boolean
     suspend fun isEmpty(): Boolean
     suspend fun reset()

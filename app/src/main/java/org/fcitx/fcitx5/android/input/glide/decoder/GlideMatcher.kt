@@ -1,0 +1,305 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2026 Fcitx5 for Android Contributors
+ */
+package org.fcitx.fcitx5.android.input.glide.decoder
+
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Compares a trace with one key sequence in detail: `-ln P(trace | keys)` up to a constant.
+ *
+ * The finger is assumed to start at the first key, to pass every other key in order and to stop at the last one,
+ * on roughly straight lines. How far it misses a key is normally distributed, with three refinements:
+ * errors along the direction of movement are larger than across where the finger turns back, all errors
+ * of a trace share an unknown offset (people touch below or beside the center), and an unknown
+ * scale (careful or sloppy).
+ */
+internal class GlideMatcher(private val parameters: GlideParameters) {
+    private lateinit var trace: GlideTrace
+    private var profile: GlideProfile? = null
+
+    /** Points of the trace near each letter, in the order of the trace: [near] from letter * size to + [nearCount] */
+    private val near = ShortArray(GlideModel.LETTERS * GlideTrace.MAX_POINTS)
+    private val nearCount = IntArray(GlideModel.LETTERS)
+
+    /** Cached [bendCost], NaN if not known yet */
+    private var bends = FloatArray(0)
+
+    // Keys of the sequence without repetitions
+    private val key = IntArray(MAX_KEYS)
+    /** Usual distance of the finger from the center of the key */
+    private val meanX = FloatArray(MAX_KEYS)
+    private val meanY = FloatArray(MAX_KEYS)
+
+    /** How often the key is repeated */
+    private val stays = IntArray(MAX_KEYS)
+    private val isEnd = BooleanArray(MAX_KEYS)
+    private val directionX = FloatArray(MAX_KEYS)
+    private val directionY = FloatArray(MAX_KEYS)
+
+    // Inverse covariance matrix of the error at each key
+    private val wxx = FloatArray(MAX_KEYS)
+    private val wxy = FloatArray(MAX_KEYS)
+    private val wyy = FloatArray(MAX_KEYS)
+
+    /** 1 for a key in the middle of a straight line, 0 for a corner */
+    private val pass = FloatArray(MAX_KEYS)
+
+    // Lowest costs up to each point near a key (index: key * MAX_POINTS + number of the point), and the way there
+    private val costs = FloatArray(MAX_KEYS * GlideTrace.MAX_POINTS)
+    private val back = ShortArray(MAX_KEYS * GlideTrace.MAX_POINTS)
+
+    // How the last sequence fits, valid if it had a cost: its keys without repetitions and their points of the trace
+    var keyCount = 0
+        private set
+    private val points = IntArray(MAX_KEYS)
+
+    /** Errors compared with those expected for an average person, squared */
+    var meanSquareError = 0f
+        private set
+
+    fun key(k: Int) = key[k]
+
+    fun point(k: Int) = points[k]
+
+    fun role(k: Int) = when (k) {
+        0 -> GlideProfile.START
+        keyCount - 1 -> GlideProfile.END
+        else -> GlideProfile.MIDDLE
+    }
+
+    fun load(trace: GlideTrace, profile: GlideProfile?) {
+        this.trace = trace
+        this.profile = profile
+        val size = trace.size
+        for (letter in 0 until GlideModel.LETTERS) {
+            var count = 0
+            for (i in 0 until size) {
+                val dx = trace.x[i] - trace.keyX[letter]
+                val dy = trace.y[i] - trace.keyY[letter]
+                if (dx * dx + dy * dy < MAX_DISTANCE * MAX_DISTANCE) near[letter * size + count++] = i.toShort()
+            }
+            nearCount[letter] = count
+        }
+        if (bends.size < size * size) bends = FloatArray(size * size)
+        bends.fill(Float.NaN, 0, size * size)
+    }
+
+    private fun bendCost(from: Int, to: Int): Float {
+        val index = from * trace.size + to
+        var cost = bends[index]
+        if (cost.isNaN()) {
+            val dx = trace.x[to] - trace.x[from]
+            val dy = trace.y[to] - trace.y[from]
+            val sigma = parameters.matchBendSigma + parameters.matchBendSigmaPerWidth * sqrt(dx * dx + dy * dy)
+            cost = trace.bend(from, to) / (2 * sigma * sigma) *
+                    (1 + parameters.bendWeightPerWidth * (to - from) * trace.step) +
+                    parameters.matchStopCost * trace.stopsBetween(from, to)
+            bends[index] = cost
+        }
+        return cost
+    }
+
+    /** @return cost in nats, or [Float.MAX_VALUE] if the trace does not come near all keys */
+    fun cost(letters: ByteArray, count: Int): Float {
+        // costs that don't depend on how sloppy the trace is
+        var fixed = 0f
+        var keys = 0
+        for (i in 0 until count) {
+            val letter = letters[i].toInt()
+            if (keys > 0 && key[keys - 1] == letter) {
+                fixed += parameters.matchStayCost
+                stays[keys - 1]++
+            } else {
+                stays[keys] = 0
+                key[keys++] = letter
+            }
+        }
+        // a single key is both start and end
+        if (keys == 1) {
+            stays[keys] = 0
+            key[keys++] = key[0]
+        }
+        fixed += (keys - 2) * parameters.matchKeyOffset
+        fixed += prepare(keys)
+
+        costs[0] = distanceCost(0, 0) + signCost(0, 0)
+        for (k in 1 until keys) {
+            if (!reach(k, k == keys - 1)) return Float.MAX_VALUE
+        }
+        return fixed + finish(keys, costs[(keys - 1) * GlideTrace.MAX_POINTS])
+    }
+
+    /** Fills the row of key [k] from that of the key before, returns false if there is no way */
+    private fun reach(k: Int, isLast: Boolean): Boolean {
+        val size = trace.size
+        val start = key[k] * size
+        val startBefore = key[k - 1] * size
+        val row = k * GlideTrace.MAX_POINTS
+        val rowBefore = row - GlideTrace.MAX_POINTS
+        val count = if (isLast) 1 else nearCount[key[k]]
+        val countBefore = if (k == 1) 1 else nearCount[key[k - 1]]
+        var reachable = false
+        for (j in 0 until count) {
+            val point = if (isLast) size - 1 else near[start + j].toInt()
+            var best = Float.MAX_VALUE
+            var bestIndex = 0
+            for (i in 0 until countBefore) {
+                val from = if (k == 1) 0 else near[startBefore + i].toInt()
+                if (from > point) break
+                if (costs[rowBefore + i] >= best) continue
+                val cost = costs[rowBefore + i] + bendCost(from, point)
+                if (cost < best) {
+                    best = cost
+                    bestIndex = i
+                }
+            }
+            if (best < Float.MAX_VALUE) {
+                reachable = true
+                best += distanceCost(k, point) + signCost(k, point)
+            }
+            costs[row + j] = best
+            back[row + j] = bestIndex.toShort()
+        }
+        return reachable
+    }
+
+    /** Sets up the error distribution of each key, returns the part of the cost that depends on the keys only */
+    private fun prepare(keys: Int): Float {
+        for (k in 1 until keys) {
+            val dx = trace.keyX[key[k]] - trace.keyX[key[k - 1]]
+            val dy = trace.keyY[key[k]] - trace.keyY[key[k - 1]]
+            val length = sqrt(dx * dx + dy * dy)
+            directionX[k] = if (length > 0) dx / length else 0f
+            directionY[k] = if (length > 0) dy / length else 0f
+        }
+        var cost = 0f
+        keyCount = keys
+        for (k in 0 until keys) {
+            meanX[k] = profile?.offsetX(role(k), key[k]) ?: 0f
+            meanY[k] = profile?.offsetY(role(k), key[k]) ?: GlideParameters.TOUCH_OFFSET
+            var sigma = parameters.matchViaSigma
+            // unit vector of the longer axis, and how much longer it is
+            var ux = 0f
+            var uy = 0f
+            var stretch = 0f
+            pass[k] = 0f
+            isEnd[k] = k == 0 || k == keys - 1
+            if (k == 0) {
+                sigma = parameters.matchStartSigma
+            } else if (k == keys - 1) {
+                sigma = parameters.matchEndSigma
+                ux = directionX[k]
+                uy = directionY[k]
+                stretch = parameters.matchEndStretch
+            } else {
+                ux = directionX[k + 1] - directionX[k]
+                uy = directionY[k + 1] - directionY[k]
+                val norm = sqrt(ux * ux + uy * uy)
+                val turn = norm / 2 // sin of half the angle
+                if (norm > 0) {
+                    ux /= norm
+                    uy /= norm
+                }
+                stretch = parameters.matchTurnStretch * turn * turn
+                pass[k] = max(0f, 1 - turn / PASS_TURN)
+            }
+            // (sigma^2 (1 + stretch u u^T))^-1
+            val w = 1 / (sigma * sigma)
+            val reduce = w * stretch / (1 + stretch)
+            wxx[k] = w - reduce * ux * ux
+            wxy[k] = -reduce * ux * uy
+            wyy[k] = w - reduce * uy * uy
+            cost += ln(1 + stretch) / 2
+        }
+        return cost
+    }
+
+    private fun distanceCost(k: Int, point: Int): Float {
+        val ex = trace.x[point] - trace.keyX[key[k]] - meanX[k]
+        val ey = trace.y[point] - trace.keyY[key[k]] - meanY[k]
+        return (wxx[k] * ex * ex + 2 * wxy[k] * ex * ey + wyy[k] * ey * ey) / 2
+    }
+
+    /** People slow down at keys they aim at, and even more so where they type a letter twice */
+    private fun signCost(k: Int, point: Int): Float {
+        val stay = if (stays[k] == 0) 0f else -parameters.dwellWeight *
+                (trace.dwell[point] - parameters.normalDwell).coerceIn(-MAX_DWELL, MAX_DWELL)
+        if (isEnd[k]) return stay
+        var slowdown = trace.slowdown[point]
+        if (point > 0) slowdown = max(slowdown, trace.slowdown[point - 1])
+        if (point < trace.size - 1) slowdown = max(slowdown, trace.slowdown[point + 1])
+        val missing = 1 - slowdown
+        return stay + missing *
+                (parameters.matchTurnCost + (parameters.matchPassCost - parameters.matchTurnCost) * pass[k])
+    }
+
+    /** Takes the offset and the scale of the errors into account that all keys have in common */
+    private fun finish(keys: Int, total: Float): Float {
+        val size = trace.size
+        val offsetPrecision = 1 / (parameters.offsetSigma * parameters.offsetSigma)
+        var sumX = 0f
+        var sumY = 0f
+        var axx = offsetPrecision
+        var axy = 0f
+        var ayy = offsetPrecision
+        var index = 0
+        var signs = 0f
+        for (k in keys - 1 downTo 0) {
+            val point = when (k) {
+                keys - 1 -> size - 1
+                0 -> 0
+                else -> near[key[k] * size + index].toInt()
+            }
+            points[k] = point
+            val ex = trace.x[point] - trace.keyX[key[k]] - meanX[k]
+            val ey = trace.y[point] - trace.keyY[key[k]] - meanY[k]
+            sumX += wxx[k] * ex + wxy[k] * ey
+            sumY += wxy[k] * ex + wyy[k] * ey
+            axx += wxx[k]
+            axy += wxy[k]
+            ayy += wyy[k]
+            signs += signCost(k, point)
+            index = if (k > 0) back[k * GlideTrace.MAX_POINTS + index].toInt() else 0
+        }
+        val determinant = axx * ayy - axy * axy
+        val explained = (ayy * sumX * sumX - 2 * axy * sumX * sumY + axx * sumY * sumY) / determinant / 2
+        val squares = max(total - signs - explained, 0f)
+        val freedom = 2 * keys + parameters.bendFreedom * (keys - 1)
+        meanSquareError = 2 * squares / freedom
+        // average over careful and sloppy traces
+        var likelihood = 0.0
+        val careful = ln(parameters.carefulScale)
+        val sloppy = ln(parameters.sloppyScale)
+        val userScale = profile?.lnScale ?: 0f
+        val reference = squares * exp(-2 * (userScale + sloppy))
+        for (i in 0 until SCALES) {
+            val lnScale = userScale + careful + (sloppy - careful) * i / (SCALES - 1)
+            val part = squares * exp(-2 * lnScale)
+            likelihood += exp((-part + reference - freedom * lnScale).toDouble())
+        }
+        return signs + ln(determinant / (offsetPrecision * offsetPrecision)) / 2 + reference -
+                ln(likelihood / SCALES).toFloat()
+    }
+
+    companion object {
+        private const val MAX_KEYS = GlideSearch.MAX_LETTERS + 2
+
+        /** in key widths */
+        private const val MAX_DISTANCE = 1.5f
+
+        /** Limits the evidence of the time spent at a key, as ln */
+        private const val MAX_DWELL = 1f
+
+        /** Sine of half the angle from which on a key is a corner and not on the way */
+        private val PASS_TURN = sin(PI / 8).toFloat()
+
+        private const val SCALES = 7
+    }
+}

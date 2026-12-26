@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  * SPDX-FileCopyrightText: Copyright 2021-2023 Fcitx5 for Android Contributors
  */
+#include <algorithm>
+#include <functional>
+#include <utility>
+
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
@@ -12,6 +16,7 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/statusarea.h>
 #include <fcitx-utils/event.h>
+#include <fcitx-utils/stringutils.h>
 
 #include "androidfrontend.h"
 
@@ -60,7 +65,81 @@ public:
     }
 
     void updatePreeditImpl() override {
-        frontend_->updateClientPreedit(filterText(inputPanel().clientPreedit()));
+        auto preedit = filterText(inputPanel().clientPreedit());
+        if (batching_) {
+            pendingPreedit_ = std::move(preedit);
+        } else {
+            frontend_->updateClientPreedit(preedit);
+        }
+    }
+
+    [[nodiscard]] bool isComposing() const {
+        const InputPanel &ip = inputPanel();
+        return !ip.clientPreedit().empty() || !ip.preedit().empty();
+    }
+
+    /**
+     * Identifies text and cursor of current composition, empty if there isn't one
+     */
+    [[nodiscard]] std::string compositionSignature() const {
+        if (!isComposing()) return {};
+        const InputPanel &ip = inputPanel();
+        const auto content = stringutils::concat(
+                ip.clientPreedit().toString(), "\n", ip.clientPreedit().cursor(), "\n",
+                ip.preedit().toString(), "\n", ip.preedit().cursor()
+        );
+        // hash it, because some characters won't survive the round trip via JNI's modified UTF-8
+        return std::to_string(std::hash<std::string>{}(content));
+    }
+
+    /**
+     * Current composition up to its cursor. Doesn't change when a key was ignored, whereas
+     * Rime may append a hint to the preedit in that case.
+     */
+    [[nodiscard]] std::string composedText() const {
+        std::string result;
+        const InputPanel &ip = inputPanel();
+        for (const Text *text: {&ip.clientPreedit(), &ip.preedit()}) {
+            const auto content = text->toString();
+            const auto cursor = text->cursor();
+            result += cursor < 0 ? content : content.substr(0, std::min<size_t>(cursor, content.size()));
+            result += '\n';
+        }
+        return result;
+    }
+
+    /**
+     * Hold UI updates back until [endBatch], then deliver only the latest state
+     */
+    void beginBatch() { batching_ = true; }
+
+    void endBatch() {
+        flushPreedit();
+        batching_ = false;
+        if (std::exchange(pendingInputPanel_, false)) flushInputPanel();
+        if (std::exchange(pendingStatusArea_, false)) frontend_->updateStatusArea();
+    }
+
+    /**
+     * Must be called before anything else that modifies text in the client
+     */
+    void flushPreedit() {
+        if (!pendingPreedit_) return;
+        frontend_->updateClientPreedit(*pendingPreedit_);
+        pendingPreedit_.reset();
+    }
+
+    void flushUI(UserInterfaceComponent component) {
+        switch (component) {
+            case UserInterfaceComponent::InputPanel:
+                if (batching_) pendingInputPanel_ = true;
+                else flushInputPanel();
+                break;
+            case UserInterfaceComponent::StatusArea:
+                if (batching_) pendingStatusArea_ = true;
+                else frontend_->updateStatusArea();
+                break;
+        }
     }
 
     void updateInputPanel() {
@@ -292,6 +371,19 @@ public:
 private:
     AndroidFrontend *frontend_;
     int uid_;
+    bool batching_ = false;
+    bool pendingInputPanel_ = false;
+    bool pendingStatusArea_ = false;
+    std::optional<Text> pendingPreedit_;
+
+    void flushInputPanel() {
+        updateInputPanel();
+        if (frontend_->pagingMode() == 0) {
+            updateCandidatesBulk();
+        } else {
+            updateCandidatesPaged();
+        }
+    }
 
     inline Text filterText(const Text &orig) {
         return frontend_->instance()->outputFilter(this, orig);
@@ -345,21 +437,7 @@ AndroidFrontend::AndroidFrontend(Instance *instance)
             [this](Event &event) {
                 auto &e = static_cast<InputContextFlushUIEvent &>(event);
                 if (e.inputContext() != activeIC_) return;
-                switch (e.component()) {
-                    case UserInterfaceComponent::InputPanel: {
-                        activeIC_->updateInputPanel();
-                        if (pagingMode_ == 0) {
-                            activeIC_->updateCandidatesBulk();
-                        } else {
-                            activeIC_->updateCandidatesPaged();
-                        }
-                        break;
-                    }
-                    case UserInterfaceComponent::StatusArea: {
-                        statusAreaUpdateCallback(makeStatusAreaActions(activeIC_), makeInputMethodStatus(activeIC_));
-                        break;
-                    }
-                }
+                activeIC_->flushUI(e.component());
             }
     ));
 }
@@ -374,12 +452,59 @@ void AndroidFrontend::keyEvent(const Key &key, bool isRelease, const int timesta
     }
 }
 
+std::optional<std::string> AndroidFrontend::replaceComposition(
+        const std::optional<std::string> &expected, int erase, const std::vector<Key> &keys) {
+    auto *ic = activeIC_;
+    if (!ic || !ic->hasFocus()) return std::nullopt;
+    if (expected && *expected != ic->compositionSignature()) return std::nullopt;
+    // Keys that input method doesn't want aren't passed on to the client: it may be still loading,
+    // and nobody wants letters of a composition there, or its committed text to be deleted.
+    const auto type = [ic](const Key &key) {
+        KeyEvent event(ic, key, false);
+        ic->keyEvent(event);
+        return event.accepted();
+    };
+    const auto eraseUpTo = [&](size_t count) {
+        const Key backspace(FcitxKey_BackSpace, KeyState::Virtual);
+        while (count > 0 && ic->isComposing()) {
+            if (!type(backspace)) return false;
+            count--;
+        }
+        return true;
+    };
+    ic->beginBatch();
+    bool complete = eraseUpTo(static_cast<size_t>(std::max(erase, 0)));
+    if (complete) {
+        auto composed = ic->composedText();
+        for (size_t i = 0; i < keys.size(); i++) {
+            const bool accepted = type(keys[i]);
+            auto next = ic->composedText();
+            if (!accepted || (ic->isComposing() && next == composed)) {
+                // it's not ready, or composition is too long: take back those that did arrive
+                complete = false;
+                eraseUpTo(i);
+                break;
+            }
+            composed = std::move(next);
+        }
+    }
+    ic->endBatch();
+    if (!complete) return std::nullopt;
+    return ic->compositionSignature();
+}
+
+void AndroidFrontend::updateStatusArea() {
+    statusAreaUpdateCallback(makeStatusAreaActions(activeIC_), makeInputMethodStatus(activeIC_));
+}
+
 void AndroidFrontend::forwardKey(const Key &key, bool isRelease) {
+    if (activeIC_) activeIC_->flushPreedit();
     auto sym = key.sym();
     keyEventCallback(sym, key.states(), Key::keySymToUnicode(sym), isRelease, -1);
 }
 
 void AndroidFrontend::commitString(const std::string &str, const int cursor) {
+    if (activeIC_) activeIC_->flushPreedit();
     commitStringCallback(str, cursor);
 }
 
@@ -486,6 +611,7 @@ std::vector<CandidateEntity> AndroidFrontend::getCandidates(const int offset, co
 }
 
 void AndroidFrontend::deleteSurrounding(const int before, const int after) {
+    if (activeIC_) activeIC_->flushPreedit();
     deleteSurroundingCallback(before, after);
 }
 

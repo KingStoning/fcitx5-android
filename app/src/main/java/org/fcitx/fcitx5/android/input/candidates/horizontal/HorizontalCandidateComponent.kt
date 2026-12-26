@@ -155,6 +155,8 @@ class HorizontalCandidateComponent :
                 if (fillStyle == AutoFillWidth) {
                     val maxSpanCount = maxSpanCountPref.getValue()
                     layoutMinWidth = w / maxSpanCount - dividerDrawable.intrinsicWidth
+                    // number of visible candidates may be different now
+                    secondLayoutPassDone = false
                 }
             }
         }.apply {

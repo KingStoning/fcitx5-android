@@ -100,6 +100,11 @@ class MainFragment : PaddingPreferenceFragment() {
                     SettingsRoute.VoiceInput
                 )
                 addDestinationPreference(
+                    R.string.glide_typing,
+                    R.drawable.ic_baseline_gesture_24,
+                    SettingsRoute.GlideTyping
+                )
+                addDestinationPreference(
                     R.string.candidates_window,
                     R.drawable.ic_baseline_list_alt_24,
                     SettingsRoute.CandidatesWindow

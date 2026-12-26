@@ -63,9 +63,11 @@ class LicensesFragment : PaddingPreferenceFragment() {
     }
 
     private fun showLicenseContent(license: License) {
-        if (license.url?.isNotBlank() == true) {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(license.url)))
-        }
+        // AboutLibraries has "cc_4_0" as url of CC-BY-4.0, no activity could open that
+        val url = license.url?.takeIf { it.startsWith("http") }
+            ?: license.spdxId?.let { "https://spdx.org/licenses/$it.html" }
+            ?: return
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
 }

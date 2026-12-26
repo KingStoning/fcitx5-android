@@ -165,6 +165,12 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
         // double tap state should be preserved on touch up
     }
 
+    /** long press won't be triggered any more until next touch down */
+    fun cancelPendingLongPress() {
+        longPressJob?.cancel()
+        longPressJob = null
+    }
+
     private fun endHold(cancelled: Boolean) {
         if (!holding) return
         holding = false

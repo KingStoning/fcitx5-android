@@ -14,11 +14,18 @@ import splitties.views.dsl.constraintlayout.centerVertically
 import splitties.views.dsl.constraintlayout.constraintLayout
 import splitties.views.dsl.constraintlayout.endOfParent
 import splitties.views.dsl.constraintlayout.lParams
+import splitties.views.dsl.constraintlayout.matchConstraints
 import splitties.views.dsl.constraintlayout.startOfParent
 import splitties.views.dsl.core.Ui
 import splitties.views.dsl.core.add
+import splitties.views.dsl.core.wrapContent
 
-class CandidateUi(override val ctx: Context, theme: Theme, private val horizontalView: View) : Ui {
+class CandidateUi(
+    override val ctx: Context,
+    theme: Theme,
+    private val horizontalView: View,
+    private val alternativesView: View
+) : Ui {
 
     val expandButton = ToolButton(ctx, R.drawable.ic_baseline_expand_more_24, theme).apply {
         id = R.id.expand_candidate_btn
@@ -30,10 +37,14 @@ class CandidateUi(override val ctx: Context, theme: Theme, private val horizonta
             centerVertically()
             endOfParent()
         })
+        add(alternativesView, lParams(wrapContent, matchConstraints) {
+            centerVertically()
+            before(expandButton)
+        })
         add(horizontalView, lParams {
             centerVertically()
             startOfParent()
-            before(expandButton)
+            before(alternativesView)
         })
     }
 }

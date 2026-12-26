@@ -28,6 +28,7 @@ import org.fcitx.fcitx5.android.ui.main.settings.addon.AddonListFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.AdvancedSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.CandidatesSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.ClipboardSettingsFragment
+import org.fcitx.fcitx5.android.ui.main.settings.behavior.GlideTypingSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.KeyboardSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.SymbolSettingsFragment
 import org.fcitx.fcitx5.android.ui.main.settings.behavior.VoiceInputSettingsFragment
@@ -74,6 +75,9 @@ sealed class SettingsRoute : Parcelable {
 
     @Serializable
     data object VoiceInput : SettingsRoute()
+
+    @Serializable
+    data object GlideTyping : SettingsRoute()
 
     @Serializable
     data object CandidatesWindow : SettingsRoute()
@@ -216,6 +220,9 @@ sealed class SettingsRoute : Parcelable {
             }
             fragment<VoiceInputSettingsFragment, VoiceInput> {
                 label = ctx.getString(R.string.voice_input)
+            }
+            fragment<GlideTypingSettingsFragment, GlideTyping> {
+                label = ctx.getString(R.string.glide_typing)
             }
             fragment<CandidatesSettingsFragment, CandidatesWindow> {
                 label = ctx.getString(R.string.candidates_window)

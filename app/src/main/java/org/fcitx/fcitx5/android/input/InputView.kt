@@ -31,6 +31,7 @@ import org.fcitx.fcitx5.android.input.broadcast.PreeditEmptyStateComponent
 import org.fcitx.fcitx5.android.input.broadcast.PunctuationComponent
 import org.fcitx.fcitx5.android.input.broadcast.ReturnKeyDrawableComponent
 import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateComponent
+import org.fcitx.fcitx5.android.input.glide.GlideTypingComponent
 import org.fcitx.fcitx5.android.input.keyboard.CommonKeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.DisplayMetrics
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.RealSize
@@ -112,6 +113,7 @@ class InputView(
     private val emojiPicker = emojiPicker()
     private val emoticonPicker = emoticonPicker()
     private val voiceInput = VoiceInputComponent()
+    private val glideTyping = GlideTypingComponent()
 
     private fun setupScope() {
         scope += this@InputView.wrapToUniqueComponent()
@@ -130,6 +132,7 @@ class InputView(
         scope += kawaiiBar
         scope += horizontalCandidate
         scope += voiceInput
+        scope += glideTyping
         broadcaster.onScopeSetupFinished(scope)
     }
 
@@ -349,6 +352,7 @@ class InputView(
      */
     fun finishInput() {
         voiceInput.cancel()
+        glideTyping.reset()
     }
 
     override fun onStartHandleFcitxEvent() {
@@ -368,6 +372,9 @@ class InputView(
         when (it) {
             is FcitxEvent.CandidateListEvent -> {
                 broadcaster.onCandidateUpdate(it.data)
+            }
+            is FcitxEvent.CommitStringEvent -> {
+                glideTyping.onCommitText(it.data.text)
             }
             is FcitxEvent.ClientPreeditEvent -> {
                 preeditEmptyState.updatePreeditEmptyState(clientPreedit = it.data)
@@ -399,6 +406,7 @@ class InputView(
 
     override fun onDetachedFromWindow() {
         voiceInput.cancel()
+        glideTyping.release()
         advancedPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         keyboardPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         // clear DynamicScope, implies that InputView should not be attached again after detached.

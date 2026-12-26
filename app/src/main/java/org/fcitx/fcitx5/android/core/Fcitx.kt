@@ -102,6 +102,13 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
     ) =
         withFcitxContext { sendKeySymToFcitx(sym.sym, states.toInt(), code, up, timestamp) }
 
+    override suspend fun replaceComposition(expected: String?, erase: Int, keys: String): String? {
+        val codes = IntArray(keys.length) { ScancodeMapping.charToScancode(keys[it].lowercaseChar()) }
+        return withFcitxContext {
+            replaceFcitxComposition(expected, erase, keys, codes, KeyStates.Virtual.toInt())
+        }
+    }
+
     override suspend fun select(idx: Int): Boolean = withFcitxContext { selectCandidate(idx) }
     override suspend fun isEmpty(): Boolean = withFcitxContext { isInputPanelEmpty() }
     override suspend fun reset() = withFcitxContext { resetInputContext() }
@@ -271,6 +278,15 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
 
         @JvmStatic
         external fun sendKeySymToFcitx(sym: Int, state: Int, code: Int, up: Boolean, timestamp: Int)
+
+        @JvmStatic
+        external fun replaceFcitxComposition(
+            expected: String?,
+            erase: Int,
+            keys: String,
+            codes: IntArray,
+            state: Int
+        ): String?
 
         @JvmStatic
         external fun selectCandidate(idx: Int): Boolean

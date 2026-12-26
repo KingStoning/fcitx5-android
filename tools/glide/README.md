@@ -1,0 +1,81 @@
+# Language data of glide typing
+
+`app/src/main/res/raw/glide_flypy.bin` holds the words that glide typing can recognize: their 小鹤双拼 (flypy) letters,
+how likely they are, which syllables follow each other, and the 墨奇 auxiliary codes. The scripts need Python 3.10 or
+later and numpy. The same input gives the same bytes.
+
+## Rebuild
+
+1. `rime-wanxiang-moqi-fuzhu.zip` of [rime-wanxiang](https://github.com/amzxyz/rime-wanxiang/releases) 18.4.2,
+   sha256 `e6ff620d5d886bea5fd1b0a0229b2b19b16eb138ea4edb663e3fb4c1d01b6777`
+2. `pip download --no-deps --no-binary :all: jieba==0.42.1`,
+   sha256 `055ca12f62674fafed09427f176506079bc135638a14e23e25be909131928db2`
+3. Build and test:
+
+```
+python3 build_model.py rime-wanxiang-moqi-fuzhu.zip jieba-0.42.1.tar.gz ../../app/src/main/res/raw/glide_flypy.bin
+python3 test_model.py
+```
+
+`python3 glide_model.py <file> nihc ni: 'wo>jt'` looks up a word, the auxiliary codes of a syllable and a bigram,
+`--dump` lists all words. `write_model()` in the same file writes a model of any vocabulary with the letters a-z.
+
+## How the data is made
+
+- Words of 1 to 8 syllables from the dictionaries `zi jichu duoyin diming mingren yiren cuoyin`. The mapping to flypy
+  gives the same result as the spelling algebra of the schema (`/pro/小鹤双拼`) for all 1592 syllables (tones counted
+  separately) of the dictionaries. Alternative spellings (`ad` for `ai`, `jv` for `ju`) are left out.
+- The cost of a code is -ln P of all its homophones together. P is the weight in the dictionary blended with the word
+  counts of jieba (35 % for 1 and 2 characters, 20 % for 3 and 4), because some weights in the dictionary are lowered
+  to steer the order of candidates in Rime. The share of each word length is fixed. `SPOKEN_FACTOR` corrects words
+  that are still far off; its rounded factors were chosen by looking at film subtitles and two dialogue corpora, which
+  are not part of the data.
+- 300000 codes are kept: those that save most compared with composing them from two shorter words.
+- Bigram: word boundaries inside of the 3 and 4 character entries of the dictionary, smoothed, normalized per row.
+- Auxiliary codes: the first two variants of a character, as in Rime. Square root of the weights, because these codes
+  are typed when the wanted character is not the first candidate.
+
+## Sources and licences
+
+- Dictionaries of 万象拼音 (rime-wanxiang) by amzxyz, <https://github.com/amzxyz/rime-wanxiang>,
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: converted to flypy, reduced, reweighted.
+  The grammar model of the same author (`wanxiang-lts-zh-hans.gram`) is not used here.
+- Word list of [jieba](https://github.com/fxsjy/jieba), MIT License:
+
+> Copyright (c) 2013 Sun Junyi
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+> documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+> rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+> persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+> Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+> WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## File format, version 1
+
+Little-endian. A cost is `round(-ln P / costUnit)`.
+
+```
+header, 64 bytes, rest zero
+  0 u32 magic "GLD1"     4 u32 version 1
+  8 u32 N  trie nodes   12 u32 W  words      16 u32 T  UTF-16 units of text
+ 20 u32 S  syllables    24 u32 A  aux codes  28 f32 costUnit
+sections without padding
+ childMask u32[N]   bit c: the node has a child for the letter 'a'+c
+ cost      u8[N]    254 = clamped, 255 = no word ends here
+ textLen   u8[W]    UTF-16 units, in node order
+ text      u16[T]   the most frequent word of each code
+ sylCode   u16[S]   first*26+second, ascending
+ bigram    i8[S*S]  added to the cost of a word: row = syllable before it, column = its first syllable
+ auxStart  u16[S+1] range of the aux codes of a syllable
+ auxA u8[A], auxB u8[A] (255 = one letter only), auxCost u8[A], auxChar u16[A]
+```
+
+Nodes are in breadth-first order and children ascend by letter, so the first child of node i is
+1 + the number of bits set in childMask[0..i-1].

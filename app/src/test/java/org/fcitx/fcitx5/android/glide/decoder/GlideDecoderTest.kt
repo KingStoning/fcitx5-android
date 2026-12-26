@@ -1,0 +1,253 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2026 Fcitx5 for Android Contributors
+ */
+package org.fcitx.fcitx5.android.glide.decoder
+
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideAux
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideContext
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideDecoder
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideModel
+import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideResult
+import org.junit.Assert
+import org.junit.Test
+import java.io.File
+import java.util.Random
+
+/** With the model of the app where nothing else is said */
+class GlideDecoderTest {
+    companion object {
+        private val model by lazy {
+            // gradle runs tests in the directory of the module
+            File("src/main/res/raw/glide_flypy.bin").inputStream().buffered().use { GlideModel.load(it) }
+        }
+        private val DIRECT = GlideContext(GlideAux.Direct)
+        private val SLASH = GlideContext(GlideAux.Slash)
+    }
+
+    private val decoder by lazy { GlideDecoder(model) }
+
+    private fun decode(keys: String, context: GlideContext = GlideContext(), decoder: GlideDecoder = this.decoder) =
+        decoder.decode(TestFinger.draw(keys), TestFinger.layout, context).also { assertContract(it) }
+
+    private fun assertContract(results: List<GlideResult>, maxResults: Int = 4) {
+        Assert.assertTrue(results.size <= maxResults)
+        Assert.assertEquals("different keys", results.size, results.map { it.keys }.distinct().size)
+        for (i in 1 until results.size) {
+            Assert.assertTrue("sorted", results[i - 1].cost <= results[i].cost)
+            Assert.assertTrue("sorted", results[i - 1].probability >= results[i].probability)
+        }
+        for (result in results) {
+            Assert.assertTrue(result.keys.isNotEmpty() && result.text.isNotEmpty())
+            Assert.assertTrue(result.keys.all { it in 'a'..'z' || it in 'A'..'Z' })
+            Assert.assertTrue(result.cost.isFinite() && result.probability in 0f..1f)
+        }
+        Assert.assertTrue(results.sumOf { it.probability.toDouble() } <= 1.0001)
+    }
+
+    @Test
+    fun findsWordsOfPreciseTraces() {
+        val words = mapOf(
+            "qu" to "去", "nihc" to "你好", "jbtm" to "今天", "vege" to "这个", "vidc" to "知道",
+            "keyi" to "可以", "womf" to "我们", "yixx" to "一下", "vsgo" to "中国", "jquiuo" to "就是说"
+        )
+        for ((keys, text) in words) {
+            val best = decode(keys)[0]
+            Assert.assertEquals(keys, best.keys)
+            Assert.assertEquals(text, best.text)
+        }
+    }
+
+    @Test
+    fun findsRepeatedLetters() {
+        // within a syllable, and between two of them
+        for (keys in listOf("uuru", "iibh", "llge", "kkdm")) {
+            Assert.assertTrue(keys, decode(keys).any { it.keys == keys })
+        }
+    }
+
+    @Test
+    fun distinguishesNeighbouringKeys() {
+        Assert.assertEquals("er", decode("er")[0].keys)
+        for (keys in listOf("io", "op", "tr")) {
+            Assert.assertTrue(keys, decode(keys).isNotEmpty())
+        }
+    }
+
+    @Test
+    fun composesWordsThatAreNotInTheModel() {
+        for (keys in listOf("womfqu", "nihcjbtm", "womfvidcvege", "vegekeyijbtmqu")) {
+            Assert.assertEquals(keys, decode(keys)[0].keys)
+        }
+    }
+
+    /** `t` is on the way from `w` to `o`, only a stop tells that it was meant */
+    @Test
+    fun usesStopsOnStraightLines() {
+        val lexicon = TestLexicon().word("wo", "我", 6f).word("wtyo", "外", 6f).build()
+        val decoder = GlideDecoder(lexicon)
+        Assert.assertEquals("wtyo", decode("wtyo", decoder = decoder)[0].keys)
+        Assert.assertEquals("wo", decode("wo", decoder = decoder)[0].keys)
+    }
+
+    @Test
+    fun auxiliaryLettersAreUppercase() {
+        val lexicon = TestLexicon().word("ni", "你", 5f).word("hc", "好", 5f).word("nihc", "你好", 8f)
+            .aux("ni", "px", '尼', 1f).aux("hc", "nz", '好', 1f).build()
+        val decoder = GlideDecoder(lexicon)
+        for (context in listOf(DIRECT, SLASH)) {
+            Assert.assertEquals("ni", decode("ni", context, decoder)[0].keys)
+            Assert.assertEquals("niP", decode("nip", context, decoder)[0].keys)
+            val best = decode("nipx", context, decoder)[0]
+            Assert.assertEquals("niPX", best.keys)
+            Assert.assertEquals("尼", best.text)
+            Assert.assertEquals("nihcNZ", decode("nihcnz", context, decoder)[0].keys)
+            Assert.assertEquals("niPXhc", decode("nipxhc", context, decoder)[0].keys)
+        }
+        Assert.assertTrue(decode("nipx", decoder = decoder).none { result -> result.keys.any { it.isUpperCase() } })
+    }
+
+    @Test
+    fun noAuxiliaryLettersWhenOff() {
+        val random = Random(5)
+        for (keys in listOf("nirx", "hcnz", "uigy", "vege", "womfga")) {
+            repeat(5) {
+                val path = TestFinger.draw(keys, 0.3f, random)
+                val results = decoder.decode(path, TestFinger.layout, GlideContext(), 20)
+                assertContract(results, 20)
+                Assert.assertTrue(results.none { result -> result.keys.any { it.isUpperCase() } })
+            }
+        }
+    }
+
+    @Test
+    fun completesPendingSyllable() {
+        // `n` was typed, the trace has the rest of 你好
+        val best = decode("ihc", GlideContext(pendingInitial = 'n'))[0]
+        Assert.assertEquals("ihc", best.keys)
+        Assert.assertEquals("你好", best.text)
+        // a trace can also start a new syllable
+        Assert.assertEquals("vege", decode("vege", GlideContext(pendingInitial = 'n'))[0].keys)
+        // only one letter is missing
+        val single = decode("i", GlideContext(pendingInitial = 'n'))
+        Assert.assertTrue(single.joinToString { "${it.keys} ${it.cost}" }, single.any { it.keys == "i" })
+    }
+
+    @Test
+    fun previousSyllableDecidesBetweenSimilarWords() {
+        val lexicon = TestLexicon().word("wo", "我", 6f).word("er", "二", 6f).word("et", "鹅", 6f)
+            .bigram("wo", "er", -3f).bigram("wo", "et", 3f).build()
+        val decoder = GlideDecoder(lexicon)
+        // the end is just as far from r as from t
+        val layout = TestFinger.layout
+        val between = TestFinger.path(
+            (0..20).map { i ->
+                val from = layout.centerX['e' - 'a']
+                val to = (layout.centerX['r' - 'a'] + layout.centerX['t' - 'a']) / 2
+                Triple(from + (to - from) * i / 20f, layout.centerY['e' - 'a'], 8 * i)
+            }
+        )
+        Assert.assertEquals("er", decoder.decode(between, layout, GlideContext(previousSyllable = "wo"))[0].keys)
+    }
+
+    @Test
+    fun ignoresInvalidContext() {
+        for (previous in listOf("w", "wom", "W1", "我们", "zz")) {
+            Assert.assertEquals("nihc", decode("nihc", GlideContext(previousSyllable = previous))[0].keys)
+        }
+        Assert.assertEquals("nihc", decode("nihc", GlideContext(pendingInitial = '1'))[0].keys)
+    }
+
+    @Test
+    fun sameResultsForTheSameTrace() {
+        val random = Random(6)
+        val paths = listOf("nihcma", "womf", "uuru", "jbtmvege").map { TestFinger.draw(it, 0.25f, random) }
+        fun run(decoder: GlideDecoder) = paths.map { path ->
+            decoder.decode(path, TestFinger.layout, DIRECT).map { Triple(it.keys, it.cost, it.probability) }
+        }
+        val first = run(decoder)
+        // buffers are reused, nothing of the previous traces may be left
+        Assert.assertEquals(first, run(decoder))
+        Assert.assertEquals(first, run(GlideDecoder(model)))
+        Assert.assertEquals(first.reversed(), paths.reversed().map { path ->
+            decoder.decode(path, TestFinger.layout, DIRECT).map { Triple(it.keys, it.cost, it.probability) }
+        })
+    }
+
+    @Test
+    fun numberOfResults() {
+        val path = TestFinger.draw("nihc", 0.3f)
+        Assert.assertEquals(0, decoder.decode(path, TestFinger.layout, DIRECT, 0).size)
+        Assert.assertEquals(1, decoder.decode(path, TestFinger.layout, DIRECT, 1).size)
+        assertContract(decoder.decode(path, TestFinger.layout, DIRECT, 1000), 1000)
+    }
+
+    @Test
+    fun survivesStrangeInput() {
+        fun decode(x: FloatArray, y: FloatArray, t: IntArray, size: Int = x.size) =
+            assertContract(decoder.decode(GlidePath(x, y, t, size), TestFinger.layout, DIRECT))
+
+        val random = Random(7)
+        decode(FloatArray(0), FloatArray(0), IntArray(0))
+        decode(FloatArray(5), FloatArray(5), IntArray(5), 0)
+        decode(floatArrayOf(300f), floatArrayOf(100f), intArrayOf(0))
+        // far away, all at the same place, equal and jumping timestamps
+        decode(FloatArray(50) { 1e30f * (it - 25) }, FloatArray(50) { -1e30f }, IntArray(50) { it })
+        decode(floatArrayOf(Float.MAX_VALUE, -Float.MAX_VALUE), floatArrayOf(0f, 0f), intArrayOf(0, 1))
+        decode(FloatArray(500) { 300f }, FloatArray(500) { 100f }, IntArray(500) { it * 8 })
+        val x = FloatArray(200) { random.nextFloat() * 1080 }
+        val y = FloatArray(200) { random.nextFloat() * 486 }
+        decode(x, y, IntArray(200))
+        decode(x, y, IntArray(200) { if (it < 100) 0 else Int.MAX_VALUE })
+        decode(x, y, IntArray(200) { if (it < 100) Int.MIN_VALUE else Int.MAX_VALUE })
+        decode(floatArrayOf(Float.NaN, 100f, 500f), floatArrayOf(0f, Float.NaN, 100f), intArrayOf(0, 8, 16))
+        // unusable layouts
+        val center = TestFinger.layout.centerX
+        for (width in floatArrayOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY, Float.MIN_VALUE)) {
+            decoder.decode(TestFinger.draw("nihc"), GlideLayout(center, center, width, width))
+        }
+        decoder.decode(TestFinger.draw("nihc"), GlideLayout(FloatArray(3), FloatArray(3), 1f, 1f))
+    }
+
+    @Test
+    fun longScribbleIsFast() {
+        val random = Random(8)
+        val count = 20000
+        val path = GlidePath(
+            FloatArray(count) { random.nextFloat() * 1080 },
+            FloatArray(count) { random.nextFloat() * 486 },
+            IntArray(count) { it * 4 }
+        )
+        repeat(3) { decoder.decode(path, TestFinger.layout, DIRECT) }
+        val start = System.nanoTime()
+        decoder.decode(path, TestFinger.layout, DIRECT)
+        // generous, because the machine may be busy
+        Assert.assertTrue((System.nanoTime() - start) / 1_000_000 < 1000)
+    }
+
+    /** Not a measurement of the quality, only to notice when something is broken */
+    @Test
+    fun findsMostWordsOfNoisyTraces() {
+        val random = Random(9)
+        val words = listOf(
+            "nihc", "jbtm", "vege", "vidc", "keyi", "womf", "ufme", "yixx", "gsju", "uuru", "xpxp", "vsgo",
+            "jquiuo", "qu", "er", "wo", "ni", "de"
+        )
+        var first = 0
+        var listed = 0
+        val rounds = 15
+        repeat(rounds) {
+            for (keys in words) {
+                val results = decoder.decode(TestFinger.draw(keys, 0.2f, random), TestFinger.layout, DIRECT)
+                assertContract(results)
+                if (results.firstOrNull()?.keys == keys) first++
+                if (results.any { it.keys == keys }) listed++
+            }
+        }
+        val count = rounds * words.size
+        Assert.assertTrue("$first of $count", first >= count * 0.85)
+        Assert.assertTrue("$listed of $count", listed >= count * 0.93)
+    }
+}

@@ -297,6 +297,37 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         ) { mode.getValue() == VoiceRecognitionMode.Sentence }
     }
 
+    inner class Glide : ManagedPreferenceCategory(R.string.glide_typing, sharedPreferences) {
+        val enabled = switch(
+            R.string.glide_enable,
+            "glide_enable",
+            false,
+            R.string.glide_enable_summary
+        )
+        val showTrail = switch(
+            R.string.glide_show_trail,
+            "glide_show_trail",
+            true
+        ) { enabled.getValue() }
+        val showPreview = switch(
+            R.string.glide_show_preview,
+            "glide_show_preview",
+            true
+        ) { enabled.getValue() }
+        val recognizeAux = switch(
+            R.string.glide_recognize_aux,
+            "glide_recognize_aux",
+            true,
+            R.string.glide_recognize_aux_summary
+        ) { enabled.getValue() }
+        val adaptToUser = switch(
+            R.string.glide_adapt,
+            "glide_adapt",
+            true,
+            R.string.glide_adapt_summary
+        ) { enabled.getValue() }
+    }
+
     inner class Candidates :
         ManagedPreferenceCategory(R.string.candidates_window, sharedPreferences) {
         val mode = enumList(
@@ -408,6 +439,7 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
     val internal = Internal().register()
     val keyboard = Keyboard().register()
     val voice = Voice().register()
+    val glide = Glide().register()
     val candidates = Candidates().register()
     val clipboard = Clipboard().register()
     val symbols = Symbols().register()

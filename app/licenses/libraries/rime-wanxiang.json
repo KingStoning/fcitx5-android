@@ -1,0 +1,11 @@
+{
+    "uniqueId": "amzxyz/rime-wanxiang",
+    "artifactVersion": "18.4.2",
+    "description": "Dictionaries of 万象拼音 by amzxyz. The vocabulary of glide typing is a reduced and modified form of them. License: https://creativecommons.org/licenses/by/4.0/",
+    "name": "amzxyz/rime-wanxiang",
+    "website": "https://github.com/amzxyz/rime-wanxiang",
+    "tag": "native",
+    "licenses": [
+        "CC-BY-4.0"
+    ]
+}
