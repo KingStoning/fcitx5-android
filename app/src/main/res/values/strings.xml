@@ -377,8 +377,8 @@
     <string name="glide_scheme_other">The deployed schema does not seem to use Xiaohe double pinyin, so results may be wrong. With Wanxiang Pinyin, type /flypy and deploy Rime again.</string>
     <string name="glide_scheme_unknown">No deployed Rime schema found, assuming Xiaohe double pinyin with direct auxiliary codes</string>
     <string name="glide_grammar">Grammar model</string>
-    <string name="glide_grammar_found">%1$s found, it improves the results of glide typing</string>
-    <string name="glide_grammar_missing">Not found, results will be less accurate. Put %1$s into the user data directory of Rime (data/rime).</string>
+    <string name="glide_grammar_found">%1$s found, it helps to choose between similar words</string>
+    <string name="glide_grammar_missing">Not found, results may be slightly less accurate. Put %1$s into the user data directory of Rime (data/rime).</string>
     <string name="glide_grammar_invalid">%1$s cannot be used, it may be incomplete or damaged</string>
     <string name="glide_adapt">Adapt to my finger habits</string>
     <string name="glide_adapt_summary">Only averages of how far your finger is off the keys are kept, on this device</string>

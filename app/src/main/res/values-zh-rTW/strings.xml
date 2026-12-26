@@ -372,8 +372,8 @@
     <string name="glide_scheme_other">目前部署的方案似乎不是小鶴雙拼，滑行輸入的結果可能不正確。萬象拼音可輸入 /flypy 切換，然後重新部署。</string>
     <string name="glide_scheme_unknown">未找到已部署的 Rime 方案，將按小鶴雙拼、直接輔助處理</string>
     <string name="glide_grammar">語法模型</string>
-    <string name="glide_grammar_found">已找到 %1$s，用於提高滑行輸入的準確度</string>
-    <string name="glide_grammar_missing">未找到，準確度會低一些。請將 %1$s 放入 Rime 使用者目錄（data/rime）。</string>
+    <string name="glide_grammar_found">已找到 %1$s，用於輔助選詞</string>
+    <string name="glide_grammar_missing">未找到，準確度可能略低。請將 %1$s 放入 Rime 使用者目錄（data/rime）。</string>
     <string name="glide_grammar_invalid">%1$s 無法使用，檔案可能不完整或已損毀</string>
     <string name="glide_adapt">學習我的手指習慣</string>
     <string name="glide_adapt_summary">僅在本機儲存手指偏離按鍵的平均值，不儲存輸入內容</string>
