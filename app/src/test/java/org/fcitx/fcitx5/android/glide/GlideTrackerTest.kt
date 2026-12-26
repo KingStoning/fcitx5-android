@@ -135,6 +135,25 @@ class GlideTrackerTest {
     }
 
     @Test
+    fun strayedFinger() {
+        down(0, 2, 0)
+        assertFalse(tracker.hasStrayed(0, 550f, 75f))
+        tracker.beforeDown()
+        down(1, 6, 80)
+        assertFalse(tracker.hasStrayed(0, 340f, 75f))
+        assertTrue(tracker.hasStrayed(0, 450f, 75f))
+    }
+
+    @Test
+    fun longTapSlippingTowardsNeighbour() {
+        down(0, 2, 0)
+        assertFalse(move(0, 250f, 75f, 250f, 75f, 0, 1000))
+        // still nearer to its own key than a glide to the next one would end
+        assertFalse(move(0, 250f, 75f, 305f, 75f, 1000, 1200))
+        assertNull(tracker.up(0, 305f, 75f, 1210))
+    }
+
+    @Test
     fun longPressThenMove() {
         down(0, 2, 0)
         tracker.claim(0)

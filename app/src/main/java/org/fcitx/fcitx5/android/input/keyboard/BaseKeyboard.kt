@@ -474,6 +474,9 @@ abstract class BaseKeyboard(
         val x = event.getX(pointerIndex)
         val y = event.getY(pointerIndex)
         val wasGliding = glideTracker.state(pid) == GlideTracker.State.Glide
+        if (touchTargets[pid]?.forwardMoves == false && glideTracker.hasStrayed(pid, x, y)) {
+            releaseTouchTarget(pid)
+        }
         val path = glideTracker.up(pid, x, y, event.eventTime) ?: return
         if (!wasGliding) {
             // short ones may turn out to be a glide only now

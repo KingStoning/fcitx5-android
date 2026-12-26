@@ -95,7 +95,9 @@ class GlideTracker {
             points.add(x, y, time)
         }
 
-        val travel get() = hypot(points.lastX - downX, points.lastY - downY)
+        val travel get() = travelTo(points.lastX, points.lastY)
+
+        fun travelTo(x: Float, y: Float) = hypot(x - downX, y - downY)
 
         fun hasLeftKey(time: Long, lifted: Boolean): Boolean {
             val leniency = if (lifted) LIFTED_FACTOR else 1f
@@ -159,6 +161,14 @@ class GlideTracker {
     /** the pointer has moved so far that it's not a long press */
     fun hasMoved(id: Int): Boolean =
         pointers[id]?.let { it.travel > MAX_LONG_PRESS_TRAVEL * it.keyWidth } ?: false
+
+    /**
+     * A pointer that didn't become a glide because of another finger may still leave its key,
+     * further than by accident. It shouldn't type anything then.
+     */
+    fun hasStrayed(id: Int, x: Float, y: Float): Boolean = pointers[id]?.let {
+        it.state == State.Tap && it.travelTo(x, y) > MIN_TRAVEL_AFTER_TAP * it.keyWidth
+    } ?: false
 
     /** the key has claimed the pointer, for example because of long press */
     fun claim(id: Int) {
