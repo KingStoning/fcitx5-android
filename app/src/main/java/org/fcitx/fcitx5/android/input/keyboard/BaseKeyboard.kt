@@ -94,6 +94,12 @@ abstract class BaseKeyboard(
 
     private var letterLayout: GlideLayout? = null
 
+    /**
+     * [letterLayout] must be kept until the end of a glide: there may be another layout pass
+     * without any change, just because the preview shows up
+     */
+    private var letterLayoutValid = false
+
     private val selectionSwipeThreshold = dp(10f)
     private val inputSwipeThreshold = dp(36f)
 
@@ -401,7 +407,7 @@ abstract class BaseKeyboard(
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        letterLayout = null
+        letterLayoutValid = false
     }
 
     private fun createLetterLayout(): GlideLayout? {
@@ -535,7 +541,10 @@ abstract class BaseKeyboard(
             val listener = glideListener?.takeIf { canGlide && it.isGlideAvailable() }
             if (listener != null || activeGlideListener != null) {
                 releaseAllTouchTargets()
-                if (listener != null && letterLayout == null) letterLayout = createLetterLayout()
+                if (listener != null && !letterLayoutValid) {
+                    letterLayout = createLetterLayout()
+                    letterLayoutValid = letterLayout != null
+                }
                 activeGlideListener = listener?.takeIf { letterLayout != null }
             }
             if (vivoKeypressWorkaround || activeGlideListener != null) return true
