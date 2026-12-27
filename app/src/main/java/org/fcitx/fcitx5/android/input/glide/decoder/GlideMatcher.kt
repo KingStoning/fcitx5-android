@@ -18,7 +18,7 @@ import kotlin.math.sqrt
  * on roughly straight lines. How far it misses a key is normally distributed, with three refinements:
  * errors along the direction of movement are larger than across where the finger turns back, all errors
  * of a trace share an unknown offset (people touch below or beside the center), and an unknown
- * scale (careful or sloppy).
+ * scale (careful or sloppy, more likely sloppy if it is fast).
  */
 internal class GlideMatcher(private val parameters: GlideParameters) {
     private lateinit var trace: GlideTrace
@@ -40,6 +40,9 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
     /** How often the key is repeated */
     private val stays = IntArray(MAX_KEYS)
     private val isEnd = BooleanArray(MAX_KEYS)
+
+    /** Distance and direction from the key before */
+    private val distance = FloatArray(MAX_KEYS)
     private val directionX = FloatArray(MAX_KEYS)
     private val directionY = FloatArray(MAX_KEYS)
 
@@ -51,6 +54,9 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
     /** 1 for a key in the middle of a straight line, 0 for a corner */
     private val pass = FloatArray(MAX_KEYS)
 
+    /** Usual time at the key if it is not repeated, see [GlideTrace.dwell] */
+    private val normalDwell = FloatArray(MAX_KEYS)
+
     // Lowest costs up to each point near a key (index: key * MAX_POINTS + number of the point), and the way there
     private val costs = FloatArray(MAX_KEYS * GlideTrace.MAX_POINTS)
     private val back = ShortArray(MAX_KEYS * GlideTrace.MAX_POINTS)
@@ -60,13 +66,18 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         private set
     private val points = IntArray(MAX_KEYS)
 
-    /** Errors compared with those expected for an average person, squared */
+    /** Errors compared with those expected for an average person at this speed, squared */
     var meanSquareError = 0f
         private set
 
     fun key(k: Int) = key[k]
 
     fun point(k: Int) = points[k]
+
+    /** Unit vector from the key before [k], 0 if it's the same one */
+    fun directionX(k: Int) = directionX[k]
+
+    fun directionY(k: Int) = directionY[k]
 
     fun role(k: Int) = when (k) {
         0 -> GlideProfile.START
@@ -95,11 +106,7 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         val index = from * trace.size + to
         var cost = bends[index]
         if (cost.isNaN()) {
-            val dx = trace.x[to] - trace.x[from]
-            val dy = trace.y[to] - trace.y[from]
-            val sigma = parameters.matchBendSigma + parameters.matchBendSigmaPerWidth * sqrt(dx * dx + dy * dy)
-            cost = trace.bend(from, to) / (2 * sigma * sigma) *
-                    (1 + parameters.bendWeightPerWidth * (to - from) * trace.step) +
+            cost = trace.bend(from, to) / (2 * parameters.matchBendSigma * parameters.matchBendSigma) +
                     parameters.matchStopCost * trace.stopsBetween(from, to)
             bends[index] = cost
         }
@@ -176,6 +183,7 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             val dx = trace.keyX[key[k]] - trace.keyX[key[k - 1]]
             val dy = trace.keyY[key[k]] - trace.keyY[key[k - 1]]
             val length = sqrt(dx * dx + dy * dy)
+            distance[k] = length
             directionX[k] = if (length > 0) dx / length else 0f
             directionY[k] = if (length > 0) dy / length else 0f
         }
@@ -185,6 +193,7 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             meanX[k] = profile?.offsetX(role(k), key[k]) ?: 0f
             meanY[k] = profile?.offsetY(role(k), key[k]) ?: GlideParameters.TOUCH_OFFSET
             var sigma = parameters.matchViaSigma
+            normalDwell[k] = parameters.normalDwell
             // unit vector of the longer axis, and how much longer it is
             var ux = 0f
             var uy = 0f
@@ -193,11 +202,22 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             isEnd[k] = k == 0 || k == keys - 1
             if (k == 0) {
                 sigma = parameters.matchStartSigma
+                val along = profile?.startAlong ?: 0f
+                meanX[k] += along * directionX[1]
+                meanY[k] += along * directionY[1]
+                ux = directionX[1]
+                uy = directionY[1]
+                stretch = parameters.matchStartStretch
+                normalDwell[k] += parameters.normalDwellStart
             } else if (k == keys - 1) {
                 sigma = parameters.matchEndSigma
                 ux = directionX[k]
                 uy = directionY[k]
                 stretch = parameters.matchEndStretch
+                val along = profile?.endAlong ?: 0f
+                meanX[k] += along * ux
+                meanY[k] += along * uy
+                normalDwell[k] += parameters.normalDwellEnd
             } else {
                 ux = directionX[k + 1] - directionX[k]
                 uy = directionY[k + 1] - directionY[k]
@@ -209,14 +229,19 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
                 }
                 stretch = parameters.matchTurnStretch * turn * turn
                 pass[k] = max(0f, 1 - turn / PASS_TURN)
+                normalDwell[k] += parameters.normalDwellStraight * (1 - turn * turn)
+                meanX[k] -= parameters.turnOvershoot * turn * turn * ux
+                meanY[k] -= parameters.turnOvershoot * turn * turn * uy
             }
+            val growth = 1 + parameters.distanceGrowth * (ln(1 + distance[max(k, 1)]) - AVERAGE_LN_DISTANCE)
+            sigma *= growth
             // (sigma^2 (1 + stretch u u^T))^-1
             val w = 1 / (sigma * sigma)
             val reduce = w * stretch / (1 + stretch)
             wxx[k] = w - reduce * ux * ux
             wxy[k] = -reduce * ux * uy
             wyy[k] = w - reduce * uy * uy
-            cost += ln(1 + stretch) / 2
+            cost += ln(1 + stretch) / 2 + 2 * ln(growth)
         }
         return cost
     }
@@ -229,8 +254,10 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
 
     /** People slow down at keys they aim at, and even more so where they type a letter twice */
     private fun signCost(k: Int, point: Int): Float {
-        val stay = if (stays[k] == 0) 0f else -parameters.dwellWeight *
-                (trace.dwell[point] - parameters.normalDwell).coerceIn(-MAX_DWELL, MAX_DWELL)
+        val stay = if (stays[k] == 0) 0f else {
+            val odds = parameters.dwellWeight * (trace.dwell[point] - normalDwell[k])
+            -ln(1 - parameters.dwellShare + parameters.dwellShare * exp(odds.coerceIn(-MAX_LN_ODDS, MAX_LN_ODDS)))
+        }
         if (isEnd[k]) return stay
         var slowdown = trace.slowdown[point]
         if (point > 0) slowdown = max(slowdown, trace.slowdown[point - 1])
@@ -238,6 +265,27 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         val missing = 1 - slowdown
         return stay + missing *
                 (parameters.matchTurnCost + (parameters.matchPassCost - parameters.matchTurnCost) * pass[k])
+    }
+
+    /**
+     * People can show that auxiliary letters follow by resting on the key before them. Only valid after [cost] of the
+     * same [letters].
+     * @param beforeAux bit mask of letters, see [GlideSearch.lettersBeforeAux]
+     * @return zero or negative
+     */
+    fun restCost(letters: ByteArray, count: Int, beforeAux: Int): Float {
+        if (beforeAux == 0) return 0f
+        var cost = 0f
+        var k = -1
+        for (i in 0 until count) {
+            if (k < 0 || key[k] != letters[i].toInt()) k++
+            // the finger also rests at both ends, for other reasons
+            if (beforeAux ushr i and 1 == 0 || k == 0 || k == keyCount - 1) continue
+            val rest = ln(trace.restNear(points[k]) / parameters.auxRestTime) /
+                    ln(parameters.auxLongRestTime / parameters.auxRestTime)
+            cost -= parameters.auxRestWeight * rest.coerceIn(0f, 1f)
+        }
+        return cost
     }
 
     /** Takes the offset and the scale of the errors into account that all keys have in common */
@@ -272,12 +320,13 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         val explained = (ayy * sumX * sumX - 2 * axy * sumX * sumY + axx * sumY * sumY) / determinant / 2
         val squares = max(total - signs - explained, 0f)
         val freedom = 2 * keys + parameters.bendFreedom * (keys - 1)
-        meanSquareError = 2 * squares / freedom
+        val speedScale = parameters.speedExponent * trace.lnSpeed
+        meanSquareError = 2 * squares / freedom * exp(-2 * speedScale)
         // average over careful and sloppy traces
         var likelihood = 0.0
         val careful = ln(parameters.carefulScale)
         val sloppy = ln(parameters.sloppyScale)
-        val userScale = profile?.lnScale ?: 0f
+        val userScale = (profile?.lnScale ?: 0f) + speedScale
         val reference = squares * exp(-2 * (userScale + sloppy))
         for (i in 0 until SCALES) {
             val lnScale = userScale + careful + (sloppy - careful) * i / (SCALES - 1)
@@ -294,8 +343,11 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         /** in key widths */
         private const val MAX_DISTANCE = 1.5f
 
-        /** Limits the evidence of the time spent at a key, as ln */
-        private const val MAX_DWELL = 1f
+        /** Limits the evidence of the time spent at a key */
+        private const val MAX_LN_ODDS = 4f
+
+        /** Mean of ln(1 + distance from key to key) */
+        private const val AVERAGE_LN_DISTANCE = 1.2f
 
         /** Sine of half the angle from which on a key is a corner and not on the way */
         private val PASS_TURN = sin(PI / 8).toFloat()

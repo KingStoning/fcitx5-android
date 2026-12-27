@@ -1,0 +1,11 @@
+{
+    "uniqueId": "thu-coai/KdConv",
+    "artifactVersion": "653db76",
+    "description": "Word counts of these conversations are part of the vocabulary of glide typing",
+    "name": "thu-coai/KdConv",
+    "website": "https://github.com/thu-coai/KdConv",
+    "tag": "native",
+    "licenses": [
+        "Apache-2.0"
+    ]
+}

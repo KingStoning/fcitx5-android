@@ -80,6 +80,7 @@ object GlideEngineHolder {
             model = null
             engine = null
             grammarStamp = null
+            GlideProfiles.recentWords.clear()
         }
     }
 }

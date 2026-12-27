@@ -107,6 +107,16 @@ class GlideModel private constructor(
         return firstChild[node] + Integer.bitCount(mask and ((1 shl letter) - 1))
     }
 
+    /** @return node of the word with these letters, or -1 */
+    internal fun find(keys: String): Int {
+        var node = 0
+        for (letter in keys) {
+            node = if (letter in 'a'..'z') child(node, letter - 'a') else -1
+            if (node < 0) return -1
+        }
+        return if (isWord(node)) node else -1
+    }
+
     internal fun isWord(node: Int) = cost[node] != NO_WORD
 
     /** Cost of the word that ends in [node], in nats. Only meaningful if [isWord] */

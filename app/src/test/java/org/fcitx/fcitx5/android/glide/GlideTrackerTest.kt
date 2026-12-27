@@ -88,9 +88,42 @@ class GlideTrackerTest {
     @Test
     fun shortGlideDecidedOnLift() {
         down(0, 2, 0)
-        assertFalse(tracker.move(0, 290f, 75f, 20))
+        assertFalse(tracker.move(0, 290f, 75f, 60))
         // no other events in between
-        assertNotNull(tracker.up(0, 309.5f, 75f, 40))
+        assertNotNull(tracker.up(0, 335f, 75f, 110))
+    }
+
+    @Test
+    fun tapThatSlipsToTheNextKeyWhenLifted() {
+        down(0, 2, 0)
+        assertFalse(move(0, 250f, 75f, 252f, 75f, 0, 40))
+        assertFalse(move(0, 252f, 75f, 330f, 90f, 40, 70))
+        assertNull(tracker.up(0, 335f, 90f, 75))
+    }
+
+    @Test
+    fun quickGlideStartsLater() {
+        down(0, 2, 0)
+        // already on the next key, but it's too early to tell
+        assertFalse(move(0, 250f, 75f, 340f, 75f, 0, 60))
+        assertTrue(move(0, 340f, 75f, 345f, 75f, 60, 140))
+        assertEquals(15, tracker.up(0, 345f, 75f, 150)!!.size - 1)
+    }
+
+    @Test
+    fun quickGlideThatReturnsToItsFirstKey() {
+        down(0, 2, 0)
+        assertFalse(move(0, 250f, 75f, 340f, 75f, 0, 70))
+        assertTrue(move(0, 340f, 75f, 260f, 75f, 70, 150))
+        assertNotNull(tracker.up(0, 260f, 75f, 160))
+    }
+
+    @Test
+    fun verticalGlideInLandscape() {
+        // 100 high, but 240 wide
+        val key = GlideTracker.Key(240f, 0f, 480f, 100f)
+        tracker.down(0, key, 240f, 360f, 50f, 0)
+        assertTrue(move(0, 360f, 50f, 360f, 130f, 0, 200))
     }
 
     @Test
@@ -117,7 +150,7 @@ class GlideTrackerTest {
         assertNotNull(tracker.up(0, 750f, 75f, 350))
         // the threshold is normal again after a while
         down(0, 2, 2000)
-        assertTrue(move(0, 250f, 75f, 320f, 75f, 2000, 2050))
+        assertTrue(move(0, 250f, 75f, 330f, 75f, 2000, 2150))
     }
 
     @Test

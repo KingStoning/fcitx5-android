@@ -53,12 +53,21 @@ internal class GlideParameters {
     @JvmField var nextWordCost = 2f
 
     /** Auxiliary letters after a word with one syllable, and after a longer one */
-    @JvmField var auxAfterSyllableCost = 2.8f
-    @JvmField var auxAfterWordCost = 5.62f
+    @JvmField var auxAfterSyllableCost = 3.2f
+    @JvmField var auxAfterWordCost = 5f
 
     /** Only the first auxiliary letter, or both */
     @JvmField var auxOneLetterCost = 0.7f
     @JvmField var auxTwoLettersCost = 0.56f
+
+    /**
+     * What a rest of the finger on the last key before auxiliary letters is worth, and the time in ms from which on
+     * it counts at all or completely. Real people rest without such an intention, too: longer than the first time at
+     * 3 to 12 % of the keys in the middle of a trace, longer than the second one at about 1 %.
+     */
+    @JvmField var auxRestWeight = 3f
+    @JvmField var auxRestTime = 200f
+    @JvmField var auxLongRestTime = 400f
 
     /** Completing the syllable that was started before the trace, or leaving it alone */
     @JvmField var completePendingCost = 0.4f
@@ -70,43 +79,61 @@ internal class GlideParameters {
     @JvmField var matchCount = 64
 
     /** Standard deviation of the distance to the first, the last and the other keys, for an average trace */
-    @JvmField var matchStartSigma = 0.2f
-    @JvmField var matchEndSigma = 0.23f
-    @JvmField var matchViaSigma = 0.21f
+    @JvmField var matchStartSigma = 0.181f
+    @JvmField var matchEndSigma = 0.216f
+    @JvmField var matchViaSigma = 0.168f
 
-    /** How much larger the variance is along the movement: at the end, and where the finger turns back */
-    @JvmField var matchEndStretch = 0.98f
-    @JvmField var matchTurnStretch = 1.25f
+    /** How fast the deviation grows with the distance of the keys (its ln(1 + key widths)) */
+    @JvmField var distanceGrowth = 0.135f
+
+    /** How much larger the variance is along the movement: at the start, at the end, and where the finger turns back */
+    @JvmField var matchStartStretch = 0.344f
+    @JvmField var matchEndStretch = 0.925f
+    @JvmField var matchTurnStretch = 2.001f
+
+    /** How far the finger goes beyond a key before it turns back */
+    @JvmField var turnOvershoot = 0.052f
 
     /** People touch a bit beside the center of the keys: variation of this offset from trace to trace */
-    @JvmField var offsetSigma = 0.12f
+    @JvmField var offsetSigma = 0.113f
 
-    /** The scale of all errors of a trace is between these two */
-    @JvmField var carefulScale = 0.72f
-    @JvmField var sloppyScale = 1.5f
+    /** The scale of all errors of a trace is between these two, for a trace at average speed */
+    @JvmField var carefulScale = 0.777f
+    @JvmField var sloppyScale = 1.172f
 
-    /** See [bendSigma], [bendSigmaPerWidth], [searchBendWeight] */
-    @JvmField var matchBendSigma = 0.34f
-    @JvmField var matchBendSigmaPerWidth = 0.058f
-    @JvmField var bendWeightPerWidth = 0.74f
+    /** Fast traces are less accurate: the scale is proportional to this power of the speed */
+    @JvmField var speedExponent = 0.286f
+
+    /** See [bendSigma] */
+    @JvmField var matchBendSigma = 0.254f
 
     /** Number of independent errors that a bend between two keys stands for */
-    @JvmField var bendFreedom = 0.55f
+    @JvmField var bendFreedom = 0.185f
 
     /** A key without slow-down: on a straight line, and in a corner */
-    @JvmField var matchPassCost = 1.5f
-    @JvmField var matchTurnCost = 0.56f
+    @JvmField var matchPassCost = 2.639f
+    @JvmField var matchTurnCost = 1.188f
 
     /** See [stopCost] */
-    @JvmField var matchStopCost = 5.48f
+    @JvmField var matchStopCost = 4.647f
 
     /** Cost of every key in between. Makes up for the other terms, so it may be negative */
-    @JvmField var matchKeyOffset = -0.9f
+    @JvmField var matchKeyOffset = -2.272f
 
-    /** Cost of a repeated key, less if the finger stays longer than usual (ln of the relative time) */
-    @JvmField var matchStayCost = 0.15f
-    @JvmField var dwellWeight = 0.82f
-    @JvmField var normalDwell = 0.37f
+    /**
+     * Repeated keys. Only some people stay longer there, a share of [dwellShare]. The odds that somebody does so
+     * are the time at the key, relative to [normalDwell], to the power of [dwellWeight]
+     */
+    @JvmField var matchStayCost = 0.308f
+    @JvmField var dwellShare = 0.158f
+    @JvmField var dwellWeight = 2.843f
+
+    /** Time at a key that is not repeated (ln, relative to the pace of the trace): where the finger turns back,
+     *  and how much it differs at the start, at the end and on a straight line */
+    @JvmField var normalDwell = 0.311f
+    @JvmField var normalDwellStart = -0.385f
+    @JvmField var normalDwellEnd = -0.32f
+    @JvmField var normalDwellStraight = -0.201f
 
     /** Weight of the language costs against those of the trace */
     @JvmField var matchLanguageWeight = 0.8f

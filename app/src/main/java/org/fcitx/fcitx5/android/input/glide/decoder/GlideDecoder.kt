@@ -13,7 +13,7 @@ import kotlin.math.exp
  * @param profile finger habits of the user. It may be changed or exchanged between two traces
  */
 class GlideDecoder internal constructor(
-    model: GlideModel,
+    private val model: GlideModel,
     private val grammar: GlideGrammar?,
     var profile: GlideProfile?,
     private val parameters: GlideParameters
@@ -21,6 +21,9 @@ class GlideDecoder internal constructor(
 
     constructor(model: GlideModel, grammar: GlideGrammar? = null, profile: GlideProfile? = null) :
             this(model, grammar, profile, GlideParameters())
+
+    /** What the user has typed lately, may be changed or exchanged like [profile] */
+    var recentWords: GlideRecentWords? = null
 
     private val trace = GlideTrace()
     private val anchors = GlideAnchors(parameters)
@@ -37,7 +40,9 @@ class GlideDecoder internal constructor(
     ): List<GlideResult> {
         if (maxResults <= 0 || !trace.load(path, layout)) return emptyList()
         anchors.load(trace, profile)
-        search.run(anchors, context)
+        search.run(anchors, context, profile)
+        // a syllable that was started before the trace is not a word that can be found there
+        if (context.pendingInitial == '\u0000') recentWords?.takeIf { it.size > 0 }?.let(::addRecentWords)
         val candidates = compareWithTrace()
         if (candidates.isEmpty()) return emptyList()
         if (grammar != null) addGrammarCosts(grammar, candidates, context.previousText)
@@ -48,6 +53,25 @@ class GlideDecoder internal constructor(
         return ranking.take(maxResults).map {
             val probability = exp((best - costs[it]) / parameters.temperature) / total
             GlideResult(search.keys(it), search.words(it).joinToString(""), costs[it], probability.toFloat())
+        }
+    }
+
+    /** Changes the costs of all results of the search */
+    private fun addRecentWords(recent: GlideRecentWords) {
+        for (i in 0 until search.resultCount) {
+            val words = search.wordKeys(i)
+            val before = search.resultLanguage[i] / parameters.languageWeight
+            var cost = before
+            for (word in words) {
+                // with auxiliary letters it's not in the model, its cost is somewhere in the sum
+                val node = model.find(word)
+                val wordCost = if (node >= 0) model.wordCost(node) else 0f
+                cost += recent.cost(if (node >= 0) word else "", wordCost) - wordCost
+            }
+            if (words.size > 1 || model.find(words[0]) < 0) cost = recent.jointCost(search.keys(i), cost)
+            val change = (cost - before) * parameters.languageWeight
+            search.resultCost[i] += change
+            search.resultLanguage[i] += change
         }
     }
 
@@ -64,8 +88,10 @@ class GlideDecoder internal constructor(
         }
         matcher.load(trace, profile)
         return candidates.values.filter { i ->
-            val shape = matcher.cost(letters, search.letters(i, letters))
-            costs[i] = shape + search.resultLanguage[i] * parameters.matchLanguageWeight / parameters.languageWeight
+            val count = search.letters(i, letters)
+            val shape = matcher.cost(letters, count)
+            costs[i] = shape + matcher.restCost(letters, count, search.lettersBeforeAux(i)) +
+                    search.resultLanguage[i] * parameters.matchLanguageWeight / parameters.languageWeight
             shape < Float.MAX_VALUE
         }
     }

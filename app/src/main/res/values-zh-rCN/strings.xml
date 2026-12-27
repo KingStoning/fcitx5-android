@@ -366,7 +366,7 @@
     <string name="glide_show_trail">显示滑动轨迹</string>
     <string name="glide_show_preview">滑动时显示预览</string>
     <string name="glide_recognize_aux">识别辅助码</string>
-    <string name="glide_recognize_aux_summary">继续滑到末字的辅助码上，可以缩小候选范围</string>
+    <string name="glide_recognize_aux_summary">继续滑到末字的辅助码上，可以缩小候选范围。滑向辅助码前稍停约半秒，识别更准</string>
     <string name="glide_about">使用说明</string>
     <string name="glide_about_summary">仅支持小鹤双拼，且需使用 Rime 输入法；英文模式和密码框中不生效。\n\n生效期间，在字母键上下滑或上滑不再输入符号，长按仍可输入。\n\n识别全部在本机完成，不会保存或上传任何输入内容。</string>
     <string name="glide_scheme">Rime 方案</string>
@@ -381,7 +381,7 @@
     <string name="glide_grammar_missing">未找到，准确度可能略低。请将 %1$s 放入 Rime 用户目录（data/rime）。</string>
     <string name="glide_grammar_invalid">%1$s 无法使用，文件可能不完整或已损坏</string>
     <string name="glide_adapt">学习我的手指习惯</string>
-    <string name="glide_adapt_summary">仅在本机保存手指偏离按键的平均值，不保存输入内容</string>
+    <string name="glide_adapt_summary">仅在本机保存手指偏离按键的平均值；也会优先识别最近输入过的词，但它们只在内存中，从不保存</string>
     <string name="glide_adapt_reset">重置已学习的手指习惯</string>
     <string name="glide_adapt_count">已学习 %1$d 次滑动</string>
     <string name="glide_adapt_reset_confirm">将清除已学习的全部手指习惯数据。</string>

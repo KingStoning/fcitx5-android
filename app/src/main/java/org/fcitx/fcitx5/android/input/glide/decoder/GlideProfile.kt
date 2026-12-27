@@ -43,8 +43,16 @@ class GlideProfile {
     private val keyX = Array(GlideModel.LETTERS) { Average(0f, KEY_PRIOR, KEY_MEMORY, MAX_STEP) }
     private val keyY = Array(GlideModel.LETTERS) { Average(0f, KEY_PRIOR, KEY_MEMORY, MAX_STEP) }
 
+    // Some start before the first key and shoot past the last one: distance in the direction of movement,
+    // in addition to the above
+    private val alongStart = Average(0f, ALONG_PRIOR, ALONG_MEMORY, MAX_STEP)
+    private val alongEnd = Average(0f, ALONG_PRIOR, ALONG_MEMORY, MAX_STEP)
+
     /** Mean square error of the user compared with that of an average person */
     private val variance = Average(1f, VARIANCE_PRIOR, VARIANCE_MEMORY, MAX_VARIANCE_STEP)
+
+    /** Share of traces that end with auxiliary letters */
+    private val auxRate = Average(AUX_RATE, AUX_PRIOR, AUX_MEMORY, 1f)
 
     private val trace by lazy { GlideTrace() }
     private val matcher by lazy { GlideMatcher(GlideParameters()) }
@@ -54,8 +62,14 @@ class GlideProfile {
 
     internal fun offsetY(role: Int, letter: Int) = roleY[role].value + keyY[letter].value
 
+    internal val startAlong get() = alongStart.value
+    internal val endAlong get() = alongEnd.value
+
     /** ln of the size of the errors compared with an average person */
     internal val lnScale get() = (ln(variance.value) / 2).coerceIn(-MAX_LN_SCALE, MAX_LN_SCALE)
+
+    /** Additional cost of auxiliary letters: positive for people who don't use them, negative for those who often do */
+    internal val auxCost get() = (logit(AUX_RATE) - logit(auxRate.value)).coerceIn(MIN_AUX_COST, MAX_AUX_COST)
 
     /**
      * Learns from a trace whose [keys] (see [GlideResult.keys]) were accepted.
@@ -79,8 +93,20 @@ class GlideProfile {
         for (k in 0 until matcher.keyCount) {
             val letter = matcher.key(k)
             val role = matcher.role(k)
-            val dx = trace.x[matcher.point(k)] - trace.keyX[letter]
-            val dy = trace.y[matcher.point(k)] - trace.keyY[letter]
+            var dx = trace.x[matcher.point(k)] - trace.keyX[letter]
+            var dy = trace.y[matcher.point(k)] - trace.keyY[letter]
+            if (role != MIDDLE) {
+                val along = if (role == START) alongStart else alongEnd
+                val next = if (role == START) 1 else k
+                val ux = matcher.directionX(next)
+                val uy = matcher.directionY(next)
+                // there's no direction if it's always the same key
+                if (ux != 0f || uy != 0f) {
+                    along.add((dx - offsetX(role, letter)) * ux + (dy - offsetY(role, letter)) * uy, weight)
+                }
+                dx -= along.value * ux
+                dy -= along.value * uy
+            }
             // keys in the middle are only useful across the direction of the movement, but on average that's enough
             keyX[letter].add(dx - roleX[role].value, weight)
             keyY[letter].add(dy - roleY[role].value, weight)
@@ -89,15 +115,17 @@ class GlideProfile {
             roleY[role].add(dy - keyY[letter].value, share)
         }
         variance.add(error / TYPICAL_ERROR, weight)
+        auxRate.add(if (keys.any { it in 'A'..'Z' }) 1f else 0f, weight)
         if (count < Int.MAX_VALUE) count++
     }
 
-    private fun averages() = listOf(*roleX, *roleY, *keyX, *keyY, variance)
+    private fun averages() = listOf(*roleX, *roleY, *keyX, *keyY, variance, alongStart, alongEnd)
 
     /** One line of text for [decode] */
     fun encode(): String {
         val numbers = averages().flatMap { listOf((it.value * SCALE).roundToInt(), (it.weight * SCALE).roundToInt()) }
-        return (listOf(VERSION, count) + numbers).joinToString(",")
+        val aux = listOf((auxRate.value * AUX_SCALE).roundToInt(), (auxRate.weight * SCALE).roundToInt())
+        return (listOf(VERSION, count) + numbers + aux).joinToString(",")
     }
 
     companion object {
@@ -108,9 +136,11 @@ class GlideProfile {
 
         // How many observations the average person counts for, and how many are remembered
         private const val ROLE_PRIOR = 12f
-        private const val ROLE_MEMORY = 60f
+        private const val ROLE_MEMORY = 30f
         private const val KEY_PRIOR = 40f
         private const val KEY_MEMORY = 100f
+        private const val ALONG_PRIOR = 25f
+        private const val ALONG_MEMORY = 60f
         private const val VARIANCE_PRIOR = 40f
         private const val VARIANCE_MEMORY = 100f
 
@@ -126,25 +156,47 @@ class GlideProfile {
 
         private const val MAX_LN_SCALE = 0.3f
 
-        private const val VERSION = 1
+        private const val AUX_RATE = 0.03f
+        private const val AUX_PRIOR = 30f
+        private const val AUX_MEMORY = 120f
+
+        /** No higher, or it would be too hard to begin to use auxiliary letters */
+        private const val MAX_AUX_COST = 1.2f
+        private const val MIN_AUX_COST = -3f
+
+        private fun logit(p: Float) = p.coerceIn(0.001f, 0.999f).let { ln(it / (1 - it)) }
+
+        private const val VERSION = 2
         private const val SCALE = 1000f
+        private const val AUX_SCALE = 1000000
         private const val MAX_VALUE = 5f
 
-        /** @return an empty profile if [text] is damaged or from another version */
+        /** @return an empty profile if [text] is damaged or from a newer version */
         fun decode(text: String): GlideProfile {
             val profile = GlideProfile()
-            val averages = profile.averages()
-            val numbers = text.split(',').map { it.toIntOrNull() ?: return profile }
-            if (numbers.size != 2 + 2 * averages.size || numbers[0] != VERSION || numbers[1] < 0) return profile
+            val all = text.split(',').map { it.toIntOrNull() ?: return profile }
+            if (all[0] !in 1..VERSION) return profile
+            // version 1 has neither the last two averages nor the share of auxiliary letters
+            val averages = profile.averages().dropLast(if (all[0] == 1) 2 else 0)
+            val numbers = all.take(2 + 2 * averages.size)
+            val aux = all.drop(numbers.size)
+            if (numbers.size != 2 + 2 * averages.size || numbers[1] < 0) return profile
+            if (aux.size != if (all[0] == 1) 0 else 2) return profile
             val isValid = averages.indices.all {
                 numbers[2 + 2 * it] / SCALE in -MAX_VALUE..MAX_VALUE &&
-                        numbers[3 + 2 * it] / SCALE in 0f..averages[it].memory
+                        numbers[3 + 2 * it] >= 0
             }
-            if (!isValid || numbers[2 * averages.size] <= 0) return profile
+            if (aux.isNotEmpty() && (aux[0] !in 0..AUX_SCALE || aux[1] < 0)) return profile
+            if (!isValid || numbers[2 + 2 * averages.indexOf(profile.variance)] <= 0) return profile
             profile.count = numbers[1]
             averages.forEachIndexed { i, average ->
                 average.value = numbers[2 + 2 * i] / SCALE
-                average.weight = numbers[3 + 2 * i] / SCALE
+                // an older version may have remembered more
+                average.weight = min(numbers[3 + 2 * i] / SCALE, average.memory)
+            }
+            if (aux.isNotEmpty()) {
+                profile.auxRate.value = aux[0] / AUX_SCALE.toFloat()
+                profile.auxRate.weight = min(aux[1] / SCALE, AUX_MEMORY)
             }
             return profile
         }

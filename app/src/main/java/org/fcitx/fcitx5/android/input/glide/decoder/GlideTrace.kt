@@ -47,7 +47,14 @@ internal class GlideTrace {
     /** ln of the time spent near each point, relative to the average time per key width of the whole trace */
     val dwell = FloatArray(MAX_POINTS)
 
-    /** When the finger arrived at each point; it left the last one at [duration] */
+    /** The time spent near each point in ms */
+    private val rest = FloatArray(MAX_POINTS)
+
+    /** ln of the average speed, relative to [AVERAGE_PACE] */
+    var lnSpeed = 0f
+        private set
+
+    /** When the finger arrived at each point */
     private val time = FloatArray(MAX_POINTS)
     private val speed = FloatArray(MAX_POINTS)
     private val peak = FloatArray(MAX_POINTS)
@@ -211,16 +218,21 @@ internal class GlideTrace {
     private fun measureDwell() {
         val length = (size - 1) * step
         val pace = if (length > 0f) time[size - 1] / length else 0f
+        lnSpeed = 0f
         if (pace <= 0f) {
             dwell.fill(0f, 0, size)
+            rest.fill(0f, 0, size)
             return
         }
+        // from less than half to more than double the average speed, beyond that it says nothing more
+        lnSpeed = ln(AVERAGE_PACE / pace).coerceIn(-1f, 1f)
         for (i in 0 until size) {
             var from = i
             while (from > 0 && isNear(i, from - 1)) from--
             var to = i
             while (to < size - 1 && isNear(i, to + 1)) to++
-            dwell[i] = ln(max(time[to] - time[from], MIN_DURATION) / pace)
+            rest[i] = max(time[to] - time[from], MIN_DURATION)
+            dwell[i] = ln(rest[i] / pace)
         }
     }
 
@@ -228,6 +240,13 @@ internal class GlideTrace {
         val dx = x[j] - x[i]
         val dy = y[j] - y[i]
         return dx * dx + dy * dy < DWELL_REACH * DWELL_REACH
+    }
+
+    /** The longest time in ms that the finger rested at a point or close to it */
+    fun restNear(point: Int): Float {
+        var longest = 0f
+        for (i in max(point - REST_REACH, 0)..min(point + REST_REACH, size - 1)) longest = max(longest, rest[i])
+        return longest
     }
 
     private fun accumulate() {
@@ -293,6 +312,12 @@ internal class GlideTrace {
 
         /** Radius in which time counts as spent near a point, in key widths */
         private const val DWELL_REACH = 0.4f
+
+        /** Steps to both sides of a key where a rest still belongs to it */
+        private const val REST_REACH = 4
+
+        /** in ms per key width */
+        private const val AVERAGE_PACE = 130f
 
         /** Slower than on both sides by this factor (as ln) is a clear sign that a key was meant */
         const val CLEAR_SLOWDOWN = 1.4f

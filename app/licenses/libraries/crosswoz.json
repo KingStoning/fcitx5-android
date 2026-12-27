@@ -1,0 +1,11 @@
+{
+    "uniqueId": "thu-coai/CrossWOZ",
+    "artifactVersion": "df82c9f",
+    "description": "Word counts of these conversations are part of the vocabulary of glide typing",
+    "name": "thu-coai/CrossWOZ",
+    "website": "https://github.com/thu-coai/CrossWOZ",
+    "tag": "native",
+    "licenses": [
+        "Apache-2.0"
+    ]
+}

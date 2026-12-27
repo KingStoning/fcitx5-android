@@ -14,10 +14,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideProfile
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideRecentWords
 
 /**
  * User's finger habits, one [GlideProfile] per orientation. It's only statistics, there's nothing
- * about what has been typed. Everything here happens in [GlideEngineHolder.dispatcher].
+ * about what has been typed. That's in [recentWords], which is never saved.
+ * Everything here happens in [GlideEngineHolder.dispatcher].
  */
 object GlideProfiles {
     private const val FILE = "glide_profile"
@@ -33,6 +35,8 @@ object GlideProfiles {
     private val profiles = mutableMapOf<String, GlideProfile>()
     private var saveJob: Job? = null
 
+    val recentWords = GlideRecentWords()
+
     /** must be called in [GlideEngineHolder.dispatcher] */
     fun get(context: Context, landscape: Boolean): GlideProfile {
         val key = if (landscape) LANDSCAPE else PORTRAIT
@@ -45,11 +49,13 @@ object GlideProfiles {
         ?: context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .also { prefs = it }
 
-    fun learn(context: Context, observation: GlideObservation) {
+    /** @param remember the word, too */
+    fun learn(context: Context, observation: GlideObservation, remember: Boolean) {
         val appContext = context.applicationContext
         scope.launch {
             observation.run {
                 get(appContext, landscape).observe(path, layout, keys, confirmed, probability)
+                if (remember) recentWords.observe(keys, confirmed, probability)
             }
             saveJob?.cancel()
             saveJob = scope.launch {
@@ -69,6 +75,7 @@ object GlideProfiles {
     suspend fun reset(context: Context) = withContext(GlideEngineHolder.dispatcher) {
         saveJob?.cancel()
         profiles.clear()
+        recentWords.clear()
         prefs(context).edit { clear() }
     }
 }

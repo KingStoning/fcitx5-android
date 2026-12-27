@@ -10,10 +10,15 @@ later and numpy. The same input gives the same bytes.
    sha256 `e6ff620d5d886bea5fd1b0a0229b2b19b16eb138ea4edb663e3fb4c1d01b6777`
 2. `pip download --no-deps --no-binary :all: jieba==0.42.1`,
    sha256 `055ca12f62674fafed09427f176506079bc135638a14e23e25be909131928db2`
-3. Build and test:
+3. Conversations: [KdConv](https://github.com/thu-coai/KdConv) at `653db76432de09a004ba708a68f8bbd5500e6bec`,
+   [CrossWOZ](https://github.com/thu-coai/CrossWOZ) at `df82c9fdff91b9b130f2d6b89110d3870ba6260e`
+4. `content/2018/zh_cn/zh_cn_full.txt` of [FrequencyWords](https://github.com/hermitdave/FrequencyWords),
+   sha256 `0a34556e278008539273e07bda10baca9e2b9637cff2ff3ca9cd93782571abbd`
+5. Build and test (takes two minutes):
 
 ```
-python3 build_model.py rime-wanxiang-moqi-fuzhu.zip jieba-0.42.1.tar.gz ../../app/src/main/res/raw/glide_flypy.bin
+python3 build_model.py rime-wanxiang-moqi-fuzhu.zip jieba-0.42.1.tar.gz ../../app/src/main/res/raw/glide_flypy.bin \
+    --dialogues KdConv/data CrossWOZ/data/crosswoz --subtitles zh_cn_full.txt
 python3 test_model.py
 ```
 
@@ -27,19 +32,31 @@ python3 test_model.py
   separately) of the dictionaries. Alternative spellings (`ad` for `ai`, `jv` for `ju`) are left out.
 - The cost of a code is -ln P of all its homophones together. P is the weight in the dictionary blended with the word
   counts of jieba (35 % for 1 and 2 characters, 20 % for 3 and 4), because some weights in the dictionary are lowered
-  to steer the order of candidates in Rime. The share of each word length is fixed. `SPOKEN_FACTOR` corrects words
-  that are still far off; its rounded factors were chosen by looking at film subtitles and two dialogue corpora, which
-  are not part of the data.
-- 300000 codes are kept: those that save most compared with composing them from two shorter words.
+  to steer the order of candidates in Rime. The share of each word length is fixed.
+- Conversations make up for both being closer to written language. 60, 40, 10 and 10 % of P for words of 1 to 4
+  characters come from film subtitles (FrequencyWords), about 15 % from KdConv and CrossWOZ: how often a dictionary
+  entry is found between two word boundaries. That counts 不知道 or 怎么样, too, which are glided at once but are no
+  words for a segmenter.
+- 700000 codes are kept: those that save most compared with composing them from two shorter words.
 - Bigram: word boundaries inside of the 3 and 4 character entries of the dictionary, smoothed, normalized per row.
 - Auxiliary codes: the first two variants of a character, as in Rime. Square root of the weights, because these codes
   are typed when the wanted character is not the first candidate.
 
 ## Sources and licences
 
+Because of FrequencyWords, `glide_flypy.bin` as a whole is licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). It is data that the app only reads. Without
+`--subtitles` the script makes a file that is free of this condition, but recognizes less.
+
 - Dictionaries of 万象拼音 (rime-wanxiang) by amzxyz, <https://github.com/amzxyz/rime-wanxiang>,
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: converted to flypy, reduced, reweighted.
   The grammar model of the same author (`wanxiang-lts-zh-hans.gram`) is not used here.
+- [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave, made from
+  [OpenSubtitles 2018](https://opus.nlpl.eu/OpenSubtitles2018.php), CC BY-SA 4.0. Changes: only words of the dictionary
+  above, converted to flypy, mixed with the other sources.
+- Word counts of [KdConv](https://github.com/thu-coai/KdConv) (Zhou et al., 2020) and
+  [CrossWOZ](https://github.com/thu-coai/CrossWOZ) (Zhu et al., 2020), both
+  [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). No text of them is in the file.
 - Word list of [jieba](https://github.com/fxsjy/jieba), MIT License:
 
 > Copyright (c) 2013 Sun Junyi

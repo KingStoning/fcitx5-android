@@ -10,11 +10,13 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlideDecoder
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideModel
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideProfile
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideResult
 import org.junit.Assert
 import org.junit.Test
 import java.io.File
 import java.util.Random
+import kotlin.math.hypot
 
 /** With the model of the app where nothing else is said */
 class GlideDecoderTest {
@@ -93,6 +95,26 @@ class GlideDecoderTest {
     }
 
     @Test
+    fun longStopMeansRepeatedLetter() {
+        val lexicon = TestLexicon().word("buui", "a", 6f).word("bui", "b", 6f).build()
+        val decoder = GlideDecoder(lexicon)
+        fun repeated(drawn: String) = decode(drawn, decoder = decoder).first { it.keys == "buui" }.probability
+        Assert.assertTrue(repeated("buui") > repeated("bui") + 0.1f)
+    }
+
+    /** The same deviation from the keys says less if the finger was fast */
+    @Test
+    fun fastTracesAreLessAccurate() {
+        val decoder = GlideDecoder(TestLexicon().word("er", "二", 6f).word("et", "鹅", 6f).build())
+        val layout = TestFinger.layout
+        val x = layout.centerX['e' - 'a']
+        fun certainty(interval: Int) = decoder.decode(TestFinger.path((0..20).map {
+            Triple(x + 1.2f * layout.keyWidth * it / 20, layout.centerY['e' - 'a'], interval * it)
+        }), layout, GlideContext())[0].also { Assert.assertEquals("er", it.keys) }.probability
+        Assert.assertTrue(certainty(4) < certainty(16) - 0.01f)
+    }
+
+    @Test
     fun auxiliaryLettersAreUppercase() {
         val lexicon = TestLexicon().word("ni", "你", 5f).word("hc", "好", 5f).word("nihc", "你好", 8f)
             .aux("ni", "px", '尼', 1f).aux("hc", "nz", '好', 1f).build()
@@ -107,6 +129,42 @@ class GlideDecoderTest {
             Assert.assertEquals("niPXhc", decode("nipxhc", context, decoder)[0].keys)
         }
         Assert.assertTrue(decode("nipx", decoder = decoder).none { result -> result.keys.any { it.isUpperCase() } })
+    }
+
+    /** The finger rests on [key] for some time, there are no events then */
+    private fun GlidePath.restOn(key: Char, ms: Int): GlidePath {
+        val i = x.indices.minByOrNull {
+            hypot(x[it] - TestFinger.layout.centerX[key - 'a'], y[it] - TestFinger.layout.centerY[key - 'a'])
+        }!!
+        return GlidePath(x, y, IntArray(t.size) { if (it > i) t[it] + ms else t[it] })
+    }
+
+    @Test
+    fun restShowsThatAuxiliaryLettersFollow() {
+        val lexicon = TestLexicon().word("ni", "你", 5f).word("nipx", "拟票", 8.5f).aux("ni", "px", '尼', 1f).build()
+        val decoder = GlideDecoder(lexicon)
+        val path = TestFinger.draw("nipx")
+        fun best(path: GlidePath) = decoder.decode(path, TestFinger.layout, DIRECT)[0].keys
+        Assert.assertEquals("nipx", best(path))
+        Assert.assertEquals("nipx", best(path.restOn('i', 100)))
+        Assert.assertEquals("niPX", best(path.restOn('i', 450)))
+        Assert.assertEquals("nipx", best(path.restOn('p', 450)))
+        Assert.assertEquals("nipx", best(path.restOn('n', 450)))
+    }
+
+    @Test
+    fun learnsWhetherAuxiliaryLettersAreUsed() {
+        val lexicon = TestLexicon().word("ni", "你", 5f).word("nipx", "拟票", 8.5f).aux("ni", "px", '尼', 1f).build()
+        val profile = GlideProfile()
+        val decoder = GlideDecoder(lexicon, profile = profile)
+        val path = TestFinger.draw("nipx")
+        fun results() = decoder.decode(path, TestFinger.layout, DIRECT)
+        fun probability() = results().first { it.keys == "niPX" }.probability
+        val before = probability()
+        repeat(30) { profile.observe(TestFinger.draw("ni"), TestFinger.layout, "ni", false, 1f) }
+        Assert.assertTrue(probability() < before)
+        repeat(20) { profile.observe(path, TestFinger.layout, "niPX", true, 0.1f) }
+        Assert.assertEquals("niPX", results()[0].keys)
     }
 
     @Test

@@ -14,6 +14,7 @@ import androidx.annotation.Keep
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.core.CapabilityFlag
@@ -41,6 +42,7 @@ import org.fcitx.fcitx5.android.input.keyboard.KeyAction
 import org.fcitx.fcitx5.android.input.popup.PopupComponent
 import org.fcitx.fcitx5.android.input.voice.VoiceInputPolicy
 import org.mechdancer.dependency.manager.must
+import splitties.bitflags.hasFlag
 import java.io.File
 
 /**
@@ -80,6 +82,10 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
 
     private var ime: InputMethodEntry? = null
     private var password = false
+
+    /** app doesn't want that anything is learned from this input field */
+    @Volatile
+    private var incognito = false
     private var engine: GlideDecoder? = null
     private var setupJob: Job? = null
 
@@ -106,7 +112,9 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     private val composition = GlideComposition()
 
     /** same here */
-    private val observer = GlideObserver { if (adaptToUser) GlideProfiles.learn(context, it) }
+    private val observer = GlideObserver {
+        if (adaptToUser) GlideProfiles.learn(context, it, remember = !incognito)
+    }
 
     /** what a glide would be decoded with, unless the composition changes */
     @Volatile
@@ -126,6 +134,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     private var fingerX = 0f
     private var fingerY = 0f
     private var previewJob: Job? = null
+    private var latePreviewJob: Job? = null
     private var lastPreviewTime = 0L
 
     /** where the trail is drawn, coordinates of glides are relative to it */
@@ -169,6 +178,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         committedText = ""
         committedCursor = -1
         password = VoiceInputPolicy.isPassword(info.inputType) || capFlags.has(CapabilityFlag.Password)
+        incognito = info.imeOptions.hasFlag(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
         updateAvailability()
     }
 
@@ -269,7 +279,10 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         val engine = engine ?: return
         val layout = layout ?: return
         val now = SystemClock.uptimeMillis()
-        if (previewJob?.isActive == true || now - lastPreviewTime < PREVIEW_INTERVAL) return
+        if (previewJob?.isActive == true || now - lastPreviewTime < PREVIEW_INTERVAL) {
+            updatePreviewLater(points)
+            return
+        }
         lastPreviewTime = now
         val id = glideId
         val path = points.toPath()
@@ -279,6 +292,17 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
                 ?: return@launch
             if (!gliding || id != glideId || result.text.isEmpty()) return@launch
             showPreview(result.text)
+        }
+    }
+
+    /** There are no events while the finger rests, but people look at the preview then */
+    private fun updatePreviewLater(points: GlidePoints) {
+        if (latePreviewJob?.isActive == true) return
+        val id = glideId
+        latePreviewJob = service.lifecycleScope.launch {
+            delay(PREVIEW_INTERVAL)
+            latePreviewJob = null
+            if (gliding && id == glideId) onGlideUpdate(points)
         }
     }
 
@@ -293,6 +317,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         maxResults: Int
     ) = withContext(GlideEngineHolder.dispatcher) {
         profile = if (adaptToUser) GlideProfiles.get(context, landscape) else null
+        recentWords = GlideProfiles.recentWords.also { if (!adaptToUser) it.clear() }
         decode(path, layout, glideContext, maxResults)
     }
 
@@ -311,6 +336,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         gliding = false
         layout = null
         previewJob?.cancel()
+        latePreviewJob?.cancel()
         preview?.hide()
     }
 
@@ -332,7 +358,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             composition.forgetGlide()
             val glideContext = composition.context(before, aux, previousText(before))
             val results = engine.decode(
-                path, layout, glideContext, landscape, 1 + GlideAlternativesUi.MAX_COUNT
+                path, layout, glideContext, landscape, GlideAlternatives.RESULTS
             )
             val best = results.firstOrNull() ?: return@postFcitxJob
             val after = replaceComposition(before, 0, best.keys) ?: return@postFcitxJob
@@ -342,10 +368,9 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
                 after
             )
             onCompositionUpdate(after)
-            // chips with the same text would look like a mistake
-            val others = results.distinctBy { it.text }.drop(1)
-                .filter { it.probability >= MIN_PROBABILITY }
-            offerAlternatives(action, best, others)
+            offerAlternatives(
+                action, best, GlideAlternatives.choose(results, GlideAlternativesUi.MAX_COUNT)
+            )
         }
     }
 
@@ -494,7 +519,6 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         // milliseconds
         private const val PREVIEW_INTERVAL = 80L
 
-        private const val MIN_PROBABILITY = 0.03f
         private const val MAX_WIDTH_PERCENT = 0.45f
     }
 }

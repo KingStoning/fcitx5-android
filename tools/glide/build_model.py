@@ -7,8 +7,10 @@
 import argparse
 import collections
 import io
+import json
 import math
 import os
+import re
 import tarfile
 import unicodedata
 import zipfile
@@ -24,22 +26,15 @@ FILE_FACTOR = {'diming': 0.3, 'mingren': 0.3, 'yiren': 0.2}
 MAX_SYLLABLES = 8
 
 # Share of strokes with 1, 2, ... syllables
-LENGTH_SHARE = {1: 0.25, 2: 0.45, 3: 0.20, 4: 0.09}
-LONG_SHARE = 0.01
+LENGTH_SHARE = {1: 0.33, 2: 0.42, 3: 0.17, 4: 0.075}
+LONG_SHARE = 0.005
 # How much of the probability of words with 1, 2, ... characters comes from jieba. Its counts repair words whose
 # weight in the dictionary was lowered to steer the candidate order of Rime
 JIEBA_SHARE = {1: 0.35, 2: 0.35, 3: 0.2, 4: 0.2}
-# Both sources are closer to written than to spoken language. These words are still 3 to 60 times too rare or too
-# frequent after blending, compared with film subtitles and two dialogue corpora; factors rounded by hand
-SPOKEN_FACTOR = {
-    20: '谢谢 客气 抱歉 知道 你好 没事',
-    10: '吗 帮 电话 告诉 我要 多久 什么 去过 哪儿 那儿',
-    5: '你 我 很 玩 哦 呀 钱 哪里 不错 听说 喜欢 明天 哪个 看看',
-    3: '啊 找 哪 想 呢 那 没 真是 这么 怎么 我们 多少 时候 这里 那里 不用 找到 觉得 一下 名字 最好 清楚',
-    0.3: '中 与 后 为',
-    0.15: '得 再',
-}
-SPOKEN = {word: factor for factor, words in SPOKEN_FACTOR.items() for word in words.split()}
+# Both are closer to written than to spoken language. The rest of P comes from counts in conversations: dialogues have a
+# few topics only, subtitles have all of them, but there phrases like 不知道 are not counted as such
+DIALOGUE_SHARE = {1: 0.15, 2: 0.18, 3: 0.15, 4: 0.15}
+SUBTITLE_SHARE = {1: 0.6, 2: 0.4, 3: 0.1, 4: 0.1}
 # A stroke with several words costs this much more per additional word (used for pruning only)
 WORD_PENALTY = 2.0
 
@@ -148,8 +143,75 @@ def read_jieba(path):
     return counts
 
 
-def probabilities(words, jieba):
-    """-> {(text, keys): P}"""
+def read_frequency_words(path):
+    counts = {}
+    with open(path, encoding='utf-8') as lines:
+        for line in lines:
+            fields = line.split()
+            if len(fields) == 2:
+                counts[fields[0]] = float(fields[1])
+    return counts
+
+
+def read_dialogues(path):
+    """yields all messages of KdConv or CrossWOZ, path is the directory with their data"""
+    for directory, _, files in sorted(os.walk(path)):
+        for name in sorted(files):
+            if not re.fullmatch(r'(train|dev|val|test)\.json(\.zip)?', name):
+                continue
+            file = os.path.join(directory, name)
+            if name.endswith('.zip'):
+                with zipfile.ZipFile(file) as z:
+                    data = json.loads(z.read(name[:-4]))
+            else:
+                with open(file, encoding='utf-8') as f:
+                    data = json.load(f)
+            for dialogue in data.values() if isinstance(data, dict) else data:
+                for message in dialogue['messages']:
+                    yield message.get('message') or message['content']
+
+
+def segment(text, jieba, log_total):
+    """most likely words, the same as jieba.cut(text, HMM=False)"""
+    n = len(text)
+    best = [(0.0, 0)] * (n + 1)
+    for start in range(n - 1, -1, -1):
+        best[start] = max((math.log(jieba.get(text[start:end]) or 1.0) - log_total + best[end][0], end)
+                          for end in range(start + 1, min(n, start + 16) + 1)
+                          if end == start + 1 or jieba.get(text[start:end]))
+    start = 0
+    while start < n:
+        yield text[start:best[start][1]]
+        start = best[start][1]
+
+
+def count_units(messages, words, jieba, max_length=5):
+    """
+    How often each of the words is found between two word boundaries. People may well glide a phrase like 不知道 at once,
+    which is an entry of the dictionary, but not a word for jieba
+    """
+    known = {text for text, _ in words}
+    log_total = math.log(sum(jieba.values()))
+    counts = collections.Counter()
+    for clause, repeated in collections.Counter(
+            clause for message in messages for clause in re.findall('[\u4e00-\u9fff]+', message)).items():
+        parts = list(segment(clause, jieba, log_total))
+        for i in range(len(parts)):
+            text = ''
+            for part in parts[i:]:
+                text += part
+                if len(text) > max_length:
+                    break
+                if text in known:
+                    counts[text] += repeated
+    return counts
+
+
+def probabilities(words, jieba, conversations=()):
+    """
+    :param conversations: list of (counts, share for each word length)
+    :return: {(text, keys): P}
+    """
     per_text = collections.defaultdict(float)
     for (text, _), w in words.items():
         per_text[text] += w
@@ -165,16 +227,24 @@ def probabilities(words, jieba):
         p = (1 - share) * w / total[n]
         if share:
             p += share * jieba.get(text, 0.0) * w / per_text[text] / total_jieba[n]
-        raw[text, keys] = p * SPOKEN.get(text, 1.0)
-    mass = collections.Counter()
-    for (text, _), p in raw.items():
-        mass[len(text)] += p
+        raw[text, keys] = p
+    raw = normalize(raw)
+    for counts, shares in conversations:
+        spoken = normalize({(text, keys): counts.get(text, 0.0) * w / per_text[text] for (text, keys), w in words.items()})
+        for key in raw:
+            share = shares.get(len(key[0]), 0.0)
+            raw[key] = (1 - share) * raw[key] + share * spoken[key]
     long_total = sum(total[n] for n in total if n not in LENGTH_SHARE)
-    return {
-        (text, keys): p / mass[len(text)] *
-        (LENGTH_SHARE.get(len(text)) or LONG_SHARE * total[len(text)] / long_total)
-        for (text, keys), p in raw.items()
-    }
+    return {(text, keys): p * (LENGTH_SHARE.get(len(text)) or LONG_SHARE * total[len(text)] / long_total)
+            for (text, keys), p in raw.items()}
+
+
+def normalize(weights):
+    """makes the words of each length add up to 1"""
+    mass = collections.Counter()
+    for (text, _), w in weights.items():
+        mass[len(text)] += w
+    return {key: w / (mass[len(key[0])] or 1.0) for key, w in weights.items()}
 
 
 def merge_codes(probability):
@@ -249,9 +319,16 @@ def aux_entries(aux, syllables, min_weight=5.0):
             yield syllable, code, -math.log(-sum(w for w, _ in chars) / total), min(chars)[1]
 
 
-def build(wanxiang, jieba, path, count):
+def build(wanxiang, jieba, dialogues, subtitles, path, count):
     words, aux, phrases = read_wanxiang(wanxiang)
-    probability = probabilities(words, read_jieba(jieba))
+    jieba = read_jieba(jieba)
+    conversations = []
+    if dialogues:
+        messages = (message for directory in dialogues for message in read_dialogues(directory))
+        conversations.append((count_units(messages, words, jieba), DIALOGUE_SHARE))
+    if subtitles:
+        conversations.append((read_frequency_words(subtitles), SUBTITLE_SHARE))
+    probability = probabilities(words, jieba, conversations)
     codes = prune(merge_codes(probability), count)
     syllables = sorted({k[i:i + 2] for k in codes for i in range(0, len(k), 2)} | {k[1][i:i + 2] for k in phrases
                                                                                   for i in range(0, len(k[1]), 2)})
@@ -276,9 +353,11 @@ def main():
     parser.add_argument('wanxiang', help='rime-wanxiang-moqi-fuzhu.zip or its extracted directory')
     parser.add_argument('jieba', help='jieba-0.42.1.tar.gz or its dict.txt')
     parser.add_argument('output')
-    parser.add_argument('--count', type=int, default=300000, help='number of codes')
+    parser.add_argument('--dialogues', nargs='*', default=[], help='data directories of KdConv and CrossWOZ')
+    parser.add_argument('--subtitles', help='zh_cn_full.txt of FrequencyWords 2018')
+    parser.add_argument('--count', type=int, default=700000, help='number of codes')
     args = parser.parse_args()
-    build(args.wanxiang, args.jieba, args.output, args.count)
+    build(args.wanxiang, args.jieba, args.dialogues, args.subtitles, args.output, args.count)
 
 
 if __name__ == '__main__':

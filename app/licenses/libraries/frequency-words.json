@@ -1,0 +1,11 @@
+{
+    "uniqueId": "hermitdave/FrequencyWords",
+    "artifactVersion": "2018",
+    "description": "Word counts of film subtitles (OpenSubtitles 2018) by Hermit Dave, used in a reduced and modified form for the vocabulary of glide typing. The file with this vocabulary (glide_flypy.bin) is available under the same license: https://creativecommons.org/licenses/by-sa/4.0/",
+    "name": "hermitdave/FrequencyWords",
+    "website": "https://github.com/hermitdave/FrequencyWords",
+    "tag": "native",
+    "licenses": [
+        "CC-BY-SA-4.0"
+    ]
+}

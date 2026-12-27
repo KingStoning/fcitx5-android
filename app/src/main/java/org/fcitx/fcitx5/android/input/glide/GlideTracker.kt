@@ -78,14 +78,19 @@ class GlideTracker {
 
     private class Pointer(
         val key: Key,
-        val keyWidth: Float,
+        keyWidth: Float,
         val downTime: Long,
         val afterTap: Boolean
     ) {
+        /** the next key is at least that far away, in landscape it's the one above or below */
+        val unit = minOf(keyWidth, key.bottom - key.top)
         var state = State.Undecided
         val points = GlidePoints()
         private var downX = 0f
         private var downY = 0f
+
+        /** how far from its start the finger was when it was outside of the key */
+        private var reach = 0f
 
         fun add(x: Float, y: Float, time: Long) {
             if (points.size == 0) {
@@ -93,24 +98,24 @@ class GlideTracker {
                 downY = y
             }
             points.add(x, y, time)
+            if (x !in key.left..key.right || y !in key.top..key.bottom) reach = maxOf(reach, travel)
         }
 
         val travel get() = travelTo(points.lastX, points.lastY)
 
         fun travelTo(x: Float, y: Float) = hypot(x - downX, y - downY)
 
-        fun hasLeftKey(time: Long, lifted: Boolean): Boolean {
-            val leniency = if (lifted) LIFTED_FACTOR else 1f
-            var threshold = MIN_TRAVEL
-            if (afterTap) {
-                // fingers smear over the keys in fast typing
-                val elapsed = ((time - downTime).toFloat() / AFTER_TAP_DECAY).coerceIn(0f, 1f)
-                threshold += (MIN_TRAVEL_AFTER_TAP - MIN_TRAVEL) * (1 - elapsed)
-            }
-            if (travel < threshold * leniency * keyWidth) return false
-            val outsideX = maxOf(key.left - points.lastX, points.lastX - key.right, 0f)
-            val outsideY = maxOf(key.top - points.lastY, points.lastY - key.bottom, 0f)
-            return hypot(outsideX, outsideY) >= MIN_OUTSIDE * leniency * keyWidth
+        /**
+         * Taps are over soon, and so are those that slip off their key when the finger is lifted.
+         * Glides take longer even to the next key, so they get their chance a bit later. Nothing
+         * of them is lost until then. In fast typing fingers smear over the keys, but are lifted
+         * just as soon.
+         */
+        fun hasLeftKey(time: Long): Boolean {
+            val extra = if (afterTap) EXTRA_AFTER_TAP else EXTRA
+            val decay = if (afterTap) DECAY_AFTER_TAP else DECAY
+            val threshold = MIN_TRAVEL + extra * (1 - (time - downTime) / decay).coerceAtLeast(0f)
+            return reach >= threshold * unit
         }
     }
 
@@ -153,21 +158,21 @@ class GlideTracker {
         val pointer = pointers[id] ?: return false
         if (pointer.state != State.Undecided && pointer.state != State.Glide) return false
         pointer.add(x, y, time)
-        if (pointer.state == State.Glide || !pointer.hasLeftKey(time, lifted = false)) return false
+        if (pointer.state == State.Glide || !pointer.hasLeftKey(time)) return false
         pointer.state = State.Glide
         return true
     }
 
     /** the pointer has moved so far that it's not a long press */
     fun hasMoved(id: Int): Boolean =
-        pointers[id]?.let { it.travel > MAX_LONG_PRESS_TRAVEL * it.keyWidth } ?: false
+        pointers[id]?.let { it.travel > MAX_LONG_PRESS_TRAVEL * it.unit } ?: false
 
     /**
      * A pointer that didn't become a glide because of another finger may still leave its key,
      * further than by accident. It shouldn't type anything then.
      */
     fun hasStrayed(id: Int, x: Float, y: Float): Boolean = pointers[id]?.let {
-        it.state == State.Tap && it.travelTo(x, y) > MIN_TRAVEL_AFTER_TAP * it.keyWidth
+        it.state == State.Tap && it.travelTo(x, y) > MIN_STRAY * it.unit
     } ?: false
 
     /** the key has claimed the pointer, for example because of long press */
@@ -186,7 +191,7 @@ class GlideTracker {
             State.Tap -> {}
             State.Undecided, State.Glide -> {
                 pointer.add(x, y, time)
-                if (pointer.state == State.Glide || pointer.hasLeftKey(time, lifted = true)) {
+                if (pointer.state == State.Glide || pointer.hasLeftKey(time)) {
                     lastTapTime = null
                     return pointer.points.toPath()
                 }
@@ -203,17 +208,18 @@ class GlideTracker {
     }
 
     companion object {
-        // distances in key widths
-        private const val MIN_TRAVEL = 0.5f
-        private const val MIN_TRAVEL_AFTER_TAP = 1.5f
-        private const val MIN_OUTSIDE = 0.1f
+        // distances in key widths, or heights if these are smaller
+        private const val MIN_TRAVEL = 0.65f
+        private const val MIN_STRAY = 1.5f
         private const val MAX_LONG_PRESS_TRAVEL = 0.25f
-
-        // a trace that ends here is a bit shorter than it would have been
-        private const val LIFTED_FACTOR = 0.9f
 
         // milliseconds
         private const val AFTER_TAP_TIME = 350L
-        private const val AFTER_TAP_DECAY = 300f
+
+        // added to MIN_TRAVEL when the finger touches down, and for how long (milliseconds)
+        private const val EXTRA = 0.6f
+        private const val DECAY = 140f
+        private const val EXTRA_AFTER_TAP = 2f
+        private const val DECAY_AFTER_TAP = 180f
     }
 }

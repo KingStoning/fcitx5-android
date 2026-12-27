@@ -366,7 +366,7 @@
     <string name="glide_show_trail">Show trail</string>
     <string name="glide_show_preview">Show preview while gliding</string>
     <string name="glide_recognize_aux">Recognize auxiliary codes</string>
-    <string name="glide_recognize_aux_summary">Sliding on to the auxiliary codes of the last character narrows down the candidates</string>
+    <string name="glide_recognize_aux_summary">Sliding on to the auxiliary codes of the last character narrows down the candidates. Works best with a short rest (about half a second) before them</string>
     <string name="glide_about">About glide typing</string>
     <string name="glide_about_summary">Only works with Rime and the Xiaohe (flypy) double pinyin scheme, not in ASCII mode and not in password fields.\n\nWhile it is active, swiping down or up on a letter key no longer enters its symbol; long pressing the key still does.\n\nEverything is recognized on this device, and nothing you type is stored or sent.</string>
     <string name="glide_scheme">Rime schema</string>
@@ -381,7 +381,7 @@
     <string name="glide_grammar_missing">Not found, results may be slightly less accurate. Put %1$s into the user data directory of Rime (data/rime).</string>
     <string name="glide_grammar_invalid">%1$s cannot be used, it may be incomplete or damaged</string>
     <string name="glide_adapt">Adapt to my finger habits</string>
-    <string name="glide_adapt_summary">Only averages of how far your finger is off the keys are kept, on this device</string>
+    <string name="glide_adapt_summary">Only averages of how far your finger is off the keys are saved, on this device. Words that you typed lately are preferred too, but never saved</string>
     <string name="glide_adapt_reset">Reset learned finger habits</string>
     <string name="glide_adapt_count">Glides learned from: %1$d</string>
     <string name="glide_adapt_reset_confirm">Everything learned about your finger habits will be deleted.</string>

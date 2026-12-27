@@ -89,10 +89,12 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
     private val scratch = FloatArray(GlideAnchors.SLOTS)
     private lateinit var anchors: GlideAnchors
     private var aux = GlideAux.Off
+    private var auxCostOfUser = 0f
 
-    fun run(anchors: GlideAnchors, context: GlideContext) {
+    fun run(anchors: GlideAnchors, context: GlideContext, profile: GlideProfile? = null) {
         this.anchors = anchors
         aux = context.aux
+        auxCostOfUser = profile?.auxCost ?: 0f
         trailSize = 0
         resultCount = 0
         worstResult = 0
@@ -252,7 +254,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             syllable = if (position % 2 == 0) model.syllable(level.letterBefore[i].toInt(), letter) else -1
             if (syllable >= 0 && aux != GlideAux.Off && !isLast) {
                 val auxCost = if (position == 2) parameters.auxAfterSyllableCost else parameters.auxAfterWordCost
-                extendWithAux(i, trail, syllable, wordCost + auxCost)
+                extendWithAux(i, trail, syllable, wordCost + auxCost + auxCostOfUser)
             }
         } else {
             syllable = level.syllableBefore[i].toInt()
@@ -382,6 +384,20 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         return count
     }
 
+    /** Bit mask of the [letters] of a result that are the last ones before auxiliary letters */
+    fun lettersBeforeAux(result: Int): Int {
+        var mask = 0
+        var trail = resultTrail[result]
+        while (trail >= 0) {
+            // letters come from the last to the first one, so that the first letter ends up at bit 0
+            mask = mask shl 1
+            if (trailAuxLetters[trail].toInt() == 1) mask = mask or 1
+            trail = trailParent[trail]
+        }
+        // up to here these are the first auxiliary letters
+        return mask ushr 1
+    }
+
     fun keys(result: Int): String {
         val builder = StringBuilder()
         var trail = resultTrail[result]
@@ -399,6 +415,24 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         var trail = resultTrail[result]
         while (trail >= 0) {
             if (trailNode[trail] >= 0) words += text(trailNode[trail], trailAux[trail])
+            trail = trailParent[trail]
+        }
+        words.reverse()
+        return words
+    }
+
+    /** Keys of each word of a result, in order. Their joined text is [keys]. */
+    fun wordKeys(result: Int): List<String> {
+        val words = ArrayList<String>()
+        val builder = StringBuilder()
+        var trail = resultTrail[result]
+        while (trail >= 0) {
+            builder.append((if (trailAuxLetters[trail] > 0) 'A' else 'a') + trailLetter[trail].toInt())
+            // the first letter of a word knows the word before it
+            if (trailNode[trail] >= 0 || trailParent[trail] < 0) {
+                words += builder.reverse().toString()
+                builder.setLength(0)
+            }
             trail = trailParent[trail]
         }
         words.reverse()
