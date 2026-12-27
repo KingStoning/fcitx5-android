@@ -34,6 +34,9 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
     val stay = FloatArray(COUNT)
     val stayAgain = FloatArray(COUNT)
 
+    /** Conservative rest bonus when auxiliary letters follow an anchor, used during beam search */
+    val auxRestBonus = FloatArray(COUNT)
+
     /** Bit set of the letters with at least one anchor, and of those the trace may start with */
     var letters = 0
         private set
@@ -44,33 +47,56 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
     val slots = IntArray(GlideModel.LETTERS)
 
     private var profile: GlideProfile? = null
+    private var dyScale = 1f
+    private var startSigma = parameters.startSigma
+    private var endSigma = parameters.endSigma
+    private var viaSigma = parameters.viaSigma
+    private var bendSigma = parameters.bendSigma
 
     // used slots in the order of the trace
     private val order = IntArray(COUNT)
     private var used = 0
 
-    fun load(trace: GlideTrace, profile: GlideProfile?) {
+    fun load(trace: GlideTrace, profile: GlideProfile?, thumb: GlideThumb? = null) {
         this.profile = profile
+        dyScale = 1f + (trace.aspectY - 1f) * 0.5f
+        val thumbScale = if (thumb != null) 1.12f else 1f
+        startSigma = parameters.startSigma * thumbScale
+        endSigma = parameters.endSigma * thumbScale
+        viaSigma = parameters.viaSigma * thumbScale
+        bendSigma = parameters.bendSigma * (if (thumb != null) 1.10f else 1f)
         letters = 0
         startLetters = 0
         used = 0
         point.fill(-1)
         slots.fill(0)
+        auxRestBonus.fill(0f)
         for (letter in 0 until GlideModel.LETTERS) findAnchors(trace, letter)
         sortByPoint()
+        val logRestRatio = ln(parameters.auxLongRestTime / parameters.auxRestTime)
         for (i in 0 until used) {
             val slot = order[i]
-            val normalDwell = parameters.normalDwell + when (slot % SLOTS) {
+            val slotInKey = slot % SLOTS
+            val normalDwell = parameters.normalDwell + when (slotInKey) {
                 0 -> parameters.normalDwellStart
                 SLOTS - 1 -> parameters.normalDwellEnd
                 else -> 0f
             }
+            val p = point[slot]
             stay[slot] = parameters.stayCost - max(
-                parameters.repeatEvidence(trace, point[slot], normalDwell, profile), 0f
+                parameters.repeatEvidence(trace, p, normalDwell, profile), 0f
             )
             stayAgain[slot] = parameters.stayCost - parameters.roundEvidence(
-                max(trace.turnedAround(point[slot]), trace.turned(point[slot], trace.nearUntil[point[slot]]))
+                max(trace.turnedAround(p), trace.turned(p, trace.nearUntil[p]))
             )
+            val isMiddle = slotInKey != 0 && slotInKey != SLOTS - 1
+            if (isMiddle || trace.restNear(p) >= parameters.auxRestTime) {
+                val paceRest = trace.paceRestNear(p)
+                if (paceRest > parameters.auxRestTime && logRestRatio > 0f) {
+                    val restFrac = (ln(paceRest / parameters.auxRestTime) / logRestRatio).coerceIn(0f, 1f)
+                    auxRestBonus[slot] = parameters.searchAuxRestWeight * restFrac
+                }
+            }
         }
         fillTransitions(trace)
         fillRemaining()
@@ -79,7 +105,8 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
     private fun squareDistance(trace: GlideTrace, letter: Int, role: Int, i: Int): Float {
         val dx = trace.x[i] - trace.keyX[letter] - (profile?.offsetX(role, letter) ?: 0f) - trace.reach.shiftX[letter]
         val dy = trace.y[i] - trace.keyY[letter] - (profile?.offsetY(role, letter) ?: 0f) - trace.reach.shiftY[letter]
-        return dx * dx + dy * dy
+        val sdy = dy / dyScale
+        return dx * dx + sdy * sdy
     }
 
     /** Normal distribution, but now and then a key is missed by far */
@@ -91,11 +118,11 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
         val start = squareDistance(trace, letter, GlideProfile.START, 0)
         if (start < MAX_END_DISTANCE * MAX_END_DISTANCE) {
             startLetters = startLetters or (1 shl letter)
-            add(letter, 0, 0, distanceCost(start, parameters.startSigma))
+            add(letter, 0, 0, distanceCost(start, startSigma))
         }
         val end = squareDistance(trace, letter, GlideProfile.END, last)
         if (end < MAX_END_DISTANCE * MAX_END_DISTANCE) {
-            add(letter, SLOTS - 1, last, distanceCost(end, parameters.endSigma))
+            add(letter, SLOTS - 1, last, distanceCost(end, endSigma))
         }
         // local minima, separated by places that are clearly further away
         var slot = 1
@@ -127,7 +154,7 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
             slowdown = max(slowdown, trace.slowdown[j])
         }
         val evidence = min(turn / CLEAR_TURN + slowdown, 1f)
-        val cost = distanceCost(square, parameters.viaSigma) + parameters.passCost * (1 - evidence)
+        val cost = distanceCost(square, viaSigma) + parameters.passCost * (1 - evidence)
         if (slot < SLOTS - 1) {
             add(letter, slot, i, cost)
             return slot + 1
@@ -198,7 +225,7 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
         if (from / SLOTS == to / SLOTS && trace.nearUntil[a] >= b) {
             return parameters.stayCost + parameters.excursionCost + 1.5f
         }
-        val sigma = parameters.bendSigma + parameters.bendSigmaPerWidth * length
+        val sigma = bendSigma + parameters.bendSigmaPerWidth * length
         return trace.bend(a, b) / (2 * sigma * sigma) * (1 + parameters.searchBendWeight * (b - a) * trace.step) +
                 parameters.stopCost * trace.stopsBetween(a, b)
     }

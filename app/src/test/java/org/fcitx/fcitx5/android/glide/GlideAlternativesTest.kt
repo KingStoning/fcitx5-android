@@ -19,13 +19,37 @@ class GlideAlternativesTest {
         Assert.assertEquals(emptyList<String>(), choose(Triple("ni", "你", 1f)))
         Assert.assertEquals(
             listOf("mi"),
-            choose(Triple("ni", "你", 0.6f), Triple("niR", "你", 0.2f), Triple("mi", "米", 0.1f), Triple("bi", "比", 0.008f))
+            choose(Triple("ni", "你", 0.6f), Triple("na", "你", 0.2f), Triple("mi", "米", 0.1f), Triple("bi", "比", 0.008f))
         )
         Assert.assertEquals(
             listOf("b", "c", "d"),
             choose(
                 Triple("a", "a", 0.5f), Triple("b", "b", 0.2f), Triple("c", "c", 0.1f), Triple("d", "d", 0.1f),
                 Triple("e", "e", 0.05f)
+            )
+        )
+    }
+
+    @Test
+    fun sameTextAuxIsPreserved() {
+        Assert.assertEquals(
+            listOf("niR", "mi"),
+            choose(
+                Triple("ni", "你", 0.6f), Triple("niR", "你", 0.2f), Triple("niRX", "你", 0.1f),
+                Triple("mi", "米", 0.1f)
+            )
+        )
+        // low-probability same-text aux still gets a place via aux threshold
+        Assert.assertEquals(
+            listOf("mi", "uiO"),
+            choose(Triple("ui", "是", 0.8f), Triple("mi", "米", 0.1f), Triple("uiO", "是", 0.005f))
+        )
+        // unless the best result already has auxiliary letters
+        Assert.assertEquals(
+            listOf("mi"),
+            choose(
+                Triple("niR", "你", 0.6f), Triple("niRX", "你", 0.2f), Triple("ni", "你", 0.1f),
+                Triple("mi", "米", 0.05f)
             )
         )
     }
@@ -41,7 +65,10 @@ class GlideAlternativesTest {
         // not instead of a much better one
         Assert.assertEquals(
             listOf("b", "c", "d"),
-            choose(Triple("a", "a", 0.4f), Triple("b", "b", 0.2f), Triple("c", "c", 0.2f), Triple("d", "d", 0.15f), aux)
+            choose(
+                Triple("a", "a", 0.4f), Triple("b", "b", 0.2f), Triple("c", "c", 0.2f), Triple("d", "d", 0.15f),
+                Triple("niR", "妳", 0.005f)
+            )
         )
         Assert.assertEquals(
             listOf("b", "c", "d"),
@@ -49,6 +76,7 @@ class GlideAlternativesTest {
                 Triple("miR", "a", 0.6f), Triple("b", "b", 0.2f), Triple("c", "c", 0.1f), Triple("d", "d", 0.05f), aux
             )
         )
-        Assert.assertEquals(emptyList<String>(), choose(Triple("nir", "a", 0.9f), Triple("niR", "妳", 0.005f)))
+        Assert.assertEquals(listOf("niR"), choose(Triple("nir", "a", 0.9f), Triple("niR", "妳", 0.005f)))
+        Assert.assertEquals(emptyList<String>(), choose(Triple("nir", "a", 0.9f), Triple("niR", "妳", 0.001f)))
     }
 }

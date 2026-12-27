@@ -26,8 +26,15 @@ object GlideProfiles {
     private const val PORTRAIT = "portrait"
     private const val PORTRAIT_THUMB = "portrait_thumb"
     private const val PORTRAIT_LEFT_THUMB = "portrait_left_thumb"
+    private const val PORTRAIT_ONE_HANDED_RIGHT = "portrait_one_handed_right"
+    private const val PORTRAIT_ONE_HANDED_LEFT = "portrait_one_handed_left"
     private const val LANDSCAPE = "landscape"
-    private val THUMBS = listOf(PORTRAIT_THUMB, PORTRAIT_LEFT_THUMB)
+    private val THUMBS = listOf(
+        PORTRAIT_THUMB,
+        PORTRAIT_LEFT_THUMB,
+        PORTRAIT_ONE_HANDED_RIGHT,
+        PORTRAIT_ONE_HANDED_LEFT
+    )
     private val KEYS = THUMBS + PORTRAIT + LANDSCAPE
 
     // milliseconds
@@ -46,7 +53,10 @@ object GlideProfiles {
         context,
         when {
             grip.landscape -> LANDSCAPE
-            grip.thumb != null -> if (grip.leftHand) PORTRAIT_LEFT_THUMB else PORTRAIT_THUMB
+            grip.thumb != null && grip.oneHanded ->
+                if (grip.leftHand) PORTRAIT_ONE_HANDED_LEFT else PORTRAIT_ONE_HANDED_RIGHT
+            grip.thumb != null ->
+                if (grip.leftHand) PORTRAIT_LEFT_THUMB else PORTRAIT_THUMB
             else -> PORTRAIT
         }
     )
@@ -67,7 +77,9 @@ object GlideProfiles {
         val appContext = context.applicationContext
         scope.launch {
             observation.run {
-                get(appContext, grip).observe(path, layout, keys, confirmed, probability, grip.thumb)
+                get(appContext, grip).observe(
+                    path, layout, keys, confirmed, probability, grip.thumb, auxEnabled = auxEnabled
+                )
                 if (remember) recentWords.observe(keys, confirmed, probability)
             }
             saveJob?.cancel()

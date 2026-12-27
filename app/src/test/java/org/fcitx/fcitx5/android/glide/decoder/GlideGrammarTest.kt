@@ -37,9 +37,11 @@ class GlideGrammarTest {
                 }
             }
         }
-        // two bytes for each of the usual characters
+        // one byte for ASCII (e.g. EOS '$'), two bytes for the usual CJK characters
         place(0, 0, entries.map { (text, weight) ->
-            text.flatMap { listOf((it.code ushr 8) + 0x40, it.code and 0xff) } to weight
+            text.flatMap { ch ->
+                if (ch.code < 0x80) listOf(ch.code) else listOf((ch.code ushr 8) + 0x40, ch.code and 0xff)
+            } to weight
         })
         val file = ByteBuffer.allocate(44 + 4 * units.size).order(ByteOrder.LITTLE_ENDIAN)
         file.put("Rime::Grammar/1.0".toByteArray()).putInt(36, units.size).putInt(40, 4)
@@ -59,6 +61,100 @@ class GlideGrammarTest {
         Assert.assertEquals(0f, grammar.weight("我们是", "的"), 0f)
         Assert.assertEquals(0f, grammar.weight("", "天气"), 0f)
         Assert.assertEquals(0f, grammar.weight("今天", ""), 0f)
+    }
+
+    @Test
+    fun queryPrefersFullMatchAndLengthNormalizedNgram() {
+        val grammar = GlideGrammar.open(
+            grammarFile(
+                "今天天气" to 18.4f,
+                "天天" to 13.0f,
+                "今天了" to 16.0f,
+                "天了" to 11.5f
+            )
+        )!!
+        // Full 4-gram match wins over partial 2-gram prefix match even when "天天" has higher surplus
+        grammar.prepareContext("你好我们今天")
+        Assert.assertEquals(18.4f, grammar.queryPrepared("天气"), 1e-3f)
+        Assert.assertEquals(18.4f, grammar.lastWeight, 1e-3f)
+        Assert.assertEquals(4, grammar.lastLength)
+        Assert.assertTrue(grammar.lastFullMatch)
+
+        // Among competing full matches, higher length-normalized surplus wins ("今天了" beats "天了")
+        Assert.assertEquals(16.0f, grammar.queryPrepared("了"), 1e-3f)
+        Assert.assertEquals(3, grammar.lastLength)
+        Assert.assertTrue(grammar.lastFullMatch)
+
+        // Fallback to prefix match only when no full match exists
+        Assert.assertEquals(13.0f, grammar.queryPrepared("天真"), 1e-3f)
+        Assert.assertEquals(2, grammar.lastLength)
+        Assert.assertFalse(grammar.lastFullMatch)
+
+        // Words longer than 4 chars fall back to prefix matches and mark lastFullMatch = false
+        Assert.assertEquals(18.4f, grammar.queryPrepared("天气很好啊"), 1e-3f)
+        Assert.assertEquals(4, grammar.lastLength)
+        Assert.assertFalse(grammar.lastFullMatch)
+
+        // Miss resets state
+        Assert.assertEquals(0f, grammar.queryPrepared("没有"), 0f)
+        Assert.assertEquals(0f, grammar.lastWeight, 0f)
+        Assert.assertEquals(0, grammar.lastLength)
+        Assert.assertFalse(grammar.lastFullMatch)
+
+        // Direct query() convenience method matches prepareContext + queryPrepared
+        Assert.assertEquals(18.4f, grammar.query("今天", "天气"), 1e-3f)
+        Assert.assertTrue(grammar.lastFullMatch)
+        Assert.assertEquals(0f, grammar.query("", "天气"), 0f)
+        Assert.assertEquals(0f, grammar.query("今天", ""), 0f)
+    }
+
+    @Test
+    fun endWeightQueriesEosSuffixesWithoutClobberingPreparedContext() {
+        val grammar = GlideGrammar.open(
+            grammarFile(
+                "今天天气" to 18.4f,
+                "了$" to 15.69f,
+                "吗$" to 10.85f,
+                "好了$" to 18.2f
+            )
+        )!!
+        grammar.prepareContext("今天")
+        Assert.assertEquals(15.69f, grammar.endWeight("了"), 1e-3f)
+        Assert.assertEquals(18.2f, grammar.endWeight("好了"), 1e-3f)
+        Assert.assertEquals(18.2f, grammar.endWeight("吃好了"), 1e-3f)
+        Assert.assertEquals(10.85f, grammar.endWeight("吃了吗"), 1e-3f)
+        Assert.assertEquals(0f, grammar.endWeight("很"), 0f)
+        Assert.assertEquals(0f, grammar.endWeight(""), 0f)
+        // Prepared context must remain intact after endWeight()
+        Assert.assertEquals(18.4f, grammar.queryPrepared("天气"), 1e-3f)
+        Assert.assertEquals(4, grammar.lastLength)
+        Assert.assertTrue(grammar.lastFullMatch)
+    }
+
+    @Test
+    fun exactWeightQueriesExactEntriesWithoutClobberingPreparedContext() {
+        val grammar = GlideGrammar.open(
+            grammarFile(
+                "今天天气" to 18.4f,
+                "天天" to 13.0f,
+                "今天天气好" to 21.2f
+            )
+        )!!
+        grammar.prepareContext("今天")
+        Assert.assertEquals(18.4f, grammar.exactWeight("今天天气"), 1e-3f)
+        Assert.assertEquals(13.0f, grammar.exactWeight("天天"), 1e-3f)
+        Assert.assertEquals(21.2f, grammar.exactWeight("今天天气好"), 1e-3f)
+        Assert.assertEquals(0f, grammar.exactWeight("不存在"), 0f)
+        // Prefix of a stored entry without its own value returns 0
+        Assert.assertEquals(0f, grammar.exactWeight("今天"), 0f)
+        // Lengths outside 2..5 code points return 0
+        Assert.assertEquals(0f, grammar.exactWeight(""), 0f)
+        Assert.assertEquals(0f, grammar.exactWeight("今"), 0f)
+        Assert.assertEquals(0f, grammar.exactWeight("今天天气很好"), 0f)
+        // Prepared context must remain intact after exactWeight()
+        Assert.assertEquals(18.4f, grammar.queryPrepared("天气"), 1e-3f)
+        Assert.assertEquals(4, grammar.lastLength)
+        Assert.assertTrue(grammar.lastFullMatch)
     }
 
     @Test
@@ -108,6 +204,9 @@ class GlideGrammarTest {
             val grammar = GlideGrammar.open(file)!!
             for (word in listOf("你好", "，", "a", "\ud840\udc00", "\ud840")) {
                 Assert.assertTrue(grammar.weight("今天天气𠀀很", word) >= 0f)
+                Assert.assertTrue(grammar.query("今天天气𠀀很", word) >= 0f)
+                Assert.assertTrue(grammar.endWeight(word) >= 0f)
+                Assert.assertTrue(grammar.exactWeight(word) >= 0f)
             }
         }
     }

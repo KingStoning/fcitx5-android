@@ -104,4 +104,28 @@ class GlideObserverTest {
         observer.discard()
         assertAccepted()
     }
+
+    @Test
+    fun auxEnabledPreservedOnReplace() {
+        val received = mutableListOf<GlideObservation>()
+        val obs = GlideObserver { received += it }
+        obs.onGlide(
+            GlideObservation(
+                GlidePath(FloatArray(2), FloatArray(2), IntArray(2)),
+                GlideLayout(FloatArray(26), FloatArray(26), 1f, 1f),
+                GlideGrip(landscape = false),
+                keys = "nihc",
+                confirmed = false,
+                probability = 0.8f,
+                auxEnabled = false
+            ),
+            "1"
+        )
+        obs.onReplace("nihk", 0.2f, "2")
+        obs.onCommit("你行", "")
+        assertEquals(1, received.size)
+        assertEquals("nihk", received[0].keys)
+        assertEquals(true, received[0].confirmed)
+        assertEquals(false, received[0].auxEnabled)
+    }
 }

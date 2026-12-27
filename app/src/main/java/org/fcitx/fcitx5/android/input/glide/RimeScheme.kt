@@ -26,7 +26,7 @@ sealed interface RimeScheme {
         private val SLASH_MARKS = listOf("xform/ⅲ//", "xform/\\u2172//")
         private const val AUX_RULE = ";([a-z])([a-z])"
 
-        // schemas without marks, they don't have auxiliary codes either
+        // schemas without marks, which may still have auxiliary codes patched into algebra
         private val FLYPY_SCHEMAS = listOf("double_pinyin_flypy", "flypy")
 
         /**
@@ -36,14 +36,13 @@ sealed interface RimeScheme {
         fun detect(id: String, lines: Sequence<String>): RimeScheme {
             val algebra = list(lines, "speller", "algebra") ?: return Unknown
             return when {
-                algebra.any { it in FLYPY_MARKS } -> Flypy(
+                algebra.any { it in FLYPY_MARKS } || id in FLYPY_SCHEMAS -> Flypy(
                     when {
                         algebra.any { it in SLASH_MARKS } -> GlideAux.Slash
                         algebra.any { AUX_RULE in it } -> GlideAux.Direct
                         else -> GlideAux.Off
                     }
                 )
-                id in FLYPY_SCHEMAS -> Flypy(GlideAux.Off)
                 else -> Other
             }
         }
@@ -67,7 +66,9 @@ sealed interface RimeScheme {
         private fun section(lines: Sequence<String>, key: String) = lines
             .dropWhile { it.trimEnd() != "$key:" }
             .drop(1)
-            .takeWhile { it.startsWith(' ') || it.startsWith('-') }
+            .takeWhile {
+                it.isBlank() || it.startsWith(' ') || it.startsWith('-') || it.trimStart().startsWith('#')
+            }
 
         private fun list(lines: Sequence<String>, key: String, child: String?): List<String>? {
             var items = section(lines, key)
@@ -76,6 +77,7 @@ sealed interface RimeScheme {
             }
             return items
                 .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith('#') }
                 .takeWhile { it.startsWith("- ") }
                 .map { it.substring(2).trim().unquote() }
                 .toList()

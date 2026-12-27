@@ -10,6 +10,9 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Arrays
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.pow
 
 /**
  * Language data for [GlideDecoder]: a letter trie with word costs, costs of neighbouring syllables and words, and
@@ -59,6 +62,17 @@ class GlideModel private constructor(
     /** Context of each syllable, or -1 */
     private val syllableContext = IntArray(syllableCodes.size) { -1 }
     private val contextOfText = HashMap<String, Int>(2 * contextNodes.size)
+    private val charToSyllableContext = HashMap<Char, Int>()
+
+    /** Minimum pair cost (capped at <= 0) for each context */
+    private val minPairCost = FloatArray(contextNodes.size)
+
+    /** Reweighted auxiliary code costs that flatten frequency skew and dampen the #1 homophone */
+    private val auxScoreCost = FloatArray(auxCost.size)
+
+    /** Top-K homophone characters and their relative prior penalties per syllable */
+    private val homophoneChars = Array(syllableCodes.size) { EMPTY_CHARS }
+    private val homophoneCosts = Array(syllableCodes.size) { EMPTY_FLOATS }
 
     val nodeCount get() = childMask.size
     val wordCount get() = textLength.size
@@ -116,6 +130,14 @@ class GlideModel private constructor(
                 val old = contextOfText[text]
                 if (old == null || wordCost(contextNodes[i]) < wordCost(contextNodes[old])) contextOfText[text] = i
             }
+            for (i in contextNodes.indices) {
+                var min = 0f
+                for (p in pairStart[i] until pairStart[i + 1]) {
+                    val c = pairCost[p] * costUnit
+                    if (c < min) min = c
+                }
+                minPairCost[i] = min
+            }
             for (i in syllableCodes.indices) {
                 val node = syllableNode(syllableCodes[i] / LETTERS, syllableCodes[i] % LETTERS)
                 if (node >= 0) syllableContext[i] = context(node)
@@ -128,6 +150,111 @@ class GlideModel private constructor(
         for (i in auxFirst.indices) {
             check(auxFirst[i] in 0 until LETTERS && (auxSecond[i] == NO_LETTER || auxSecond[i] in 0 until LETTERS)) {
                 "auxiliary code $i is not made of letters"
+            }
+        }
+
+        val bestCharCost = if (contextNodes.isNotEmpty()) HashMap<Char, Int>() else null
+        val tempChars = CharArray(MAX_HOMOPHONES)
+        val tempCosts = FloatArray(MAX_HOMOPHONES)
+        for (s in 0 until syllableCount) {
+            val code = syllableCodes[s]
+            val node = syllableNode(code / LETTERS, code % LETTERS)
+            val primaryChar = if (node >= 0 && isWord(node)) {
+                val t = text(node)
+                if (t.length == 1) t[0] else '\u0000'
+            } else {
+                '\u0000'
+            }
+
+            val start = auxStart[s]
+            val end = auxStart[s + 1]
+            val count = end - start
+
+            if (count > 0) {
+                var sumRaw = 0.0
+                var maxNonPrimaryWeight = 0.0
+                val wAdj = DoubleArray(count)
+                for (k in 0 until count) {
+                    val e = start + k
+                    val w = exp(-auxCost(e).toDouble())
+                    sumRaw += w
+                    val adj = w.pow(AUX_FLATTEN_POWER)
+                    wAdj[k] = adj
+                    if (auxChar[e] != primaryChar && adj > maxNonPrimaryWeight) {
+                        maxNonPrimaryWeight = adj
+                    }
+                }
+                var sumAdj = 0.0
+                val primaryFloor = maxNonPrimaryWeight * AUX_PRIMARY_MIN_RATIO
+                for (k in 0 until count) {
+                    val e = start + k
+                    var adj = wAdj[k]
+                    if (count >= 2 && auxChar[e] == primaryChar) {
+                        val floor = minOf(adj, primaryFloor)
+                        adj = maxOf(adj * AUX_PRIMARY_DAMPEN, floor)
+                        wAdj[k] = adj
+                    }
+                    sumAdj += adj
+                }
+                val targetMass = if (sumRaw < 0.9) sumRaw else 1.0
+                for (k in 0 until count) {
+                    val e = start + k
+                    val p = if (sumAdj > 0.0) wAdj[k] / sumAdj * targetMass else 0.0
+                    auxScoreCost[e] = if (p > 0.0) (-ln(p)).toFloat().coerceAtLeast(0f) else auxCost(e)
+                }
+            }
+
+            var hSize = 0
+            if (primaryChar != '\u0000') {
+                tempChars[0] = primaryChar
+                tempCosts[0] = 0f
+                hSize = 1
+            }
+            if (count > 0) {
+                val packed = IntArray(count) { k ->
+                    val e = start + k
+                    ((auxCost[e].toInt() and 0xff) shl 16) or e
+                }
+                Arrays.sort(packed)
+                val bestRawAuxCost = auxCost(packed[0] and 0xffff)
+                for (p in packed) {
+                    val e = p and 0xffff
+                    val deltaCost = (auxCost(e) - bestRawAuxCost) * HOMOPHONE_COST_SCALE
+                    if (hSize > 0 && deltaCost > MAX_HOMOPHONE_DELTA) break
+                    val ch = auxChar[e]
+                    var dup = false
+                    for (j in 0 until hSize) {
+                        if (tempChars[j] == ch) {
+                            dup = true
+                            break
+                        }
+                    }
+                    if (!dup) {
+                        tempChars[hSize] = ch
+                        tempCosts[hSize] = deltaCost.coerceAtLeast(0f)
+                        hSize++
+                        if (hSize == MAX_HOMOPHONES) break
+                    }
+                }
+            }
+            if (hSize > 0) {
+                homophoneChars[s] = tempChars.copyOf(hSize)
+                homophoneCosts[s] = tempCosts.copyOf(hSize)
+            }
+
+            if (bestCharCost != null) {
+                val ctx = syllableContext[s]
+                if (ctx >= 0) {
+                    for (e in start until end) {
+                        val ch = auxChar[e]
+                        val c = auxCost[e].toInt() and 0xff
+                        val old = bestCharCost[ch]
+                        if (old == null || c < old) {
+                            bestCharCost[ch] = c
+                            charToSyllableContext[ch] = ctx
+                        }
+                    }
+                }
             }
         }
     }
@@ -179,6 +306,8 @@ class GlideModel private constructor(
     /** @return index of a two letter syllable, or -1 */
     internal fun syllable(first: Int, second: Int) = syllableIndex[first * LETTERS + second].toInt()
 
+    internal fun isSyllable(first: Int, second: Int): Boolean = syllable(first, second) >= 0
+
     /** Added to the cost of a word that starts with syllable [next] when it follows syllable [previous] */
     internal fun bigramCost(previous: Int, next: Int) = bigram[previous * syllableCount + next] * costUnit
 
@@ -193,6 +322,9 @@ class GlideModel private constructor(
         for (length in minOf(text.length, MAX_CONTEXT_CHARACTERS) downTo 1) {
             contextOfText[text.substring(text.length - length)]?.let { return it }
         }
+        if (text.isNotEmpty()) {
+            charToSyllableContext[text.last()]?.let { return it }
+        }
         return -1
     }
 
@@ -205,6 +337,9 @@ class GlideModel private constructor(
     /** The same for another word after it, whichever it is */
     internal fun moreCost(context: Int) = contextMore[context] * costUnit
 
+    /** Minimum pair cost after [context], capped at <= 0 */
+    internal fun minPairCost(context: Int): Float = minPairCost[context]
+
     /** Added to the cost of the word that ends in [node] after [context], or NaN if it is not in the list */
     internal fun pairCost(context: Int, node: Int): Float {
         val next = Arrays.binarySearch(nextNodes, node)
@@ -216,7 +351,16 @@ class GlideModel private constructor(
     /** Cost of auxiliary code [entry] (see [auxStart]) in nats, given its syllable */
     internal fun auxCost(entry: Int) = (auxCost[entry].toInt() and 0xff) * costUnit
 
+    /** Reweighted cost of auxiliary code [entry] for decoding, flattening skew and dampening the #1 homophone */
+    internal fun auxScoreCost(entry: Int): Float = auxScoreCost[entry]
+
     internal fun auxText(entry: Int) = auxChar[entry]
+
+    /** Top homophone characters for [syllable], starting with the primary character when present */
+    internal fun topHomophones(syllable: Int): CharArray = homophoneChars[syllable]
+
+    /** Relative prior cost penalties (>= 0) corresponding to [topHomophones] */
+    internal fun topHomophoneCosts(syllable: Int): FloatArray = homophoneCosts[syllable]
 
     companion object {
         internal const val LETTERS = 26
@@ -230,6 +374,15 @@ class GlideModel private constructor(
         private const val NO_WORD: Byte = -1
 
         private const val MAX_CONTEXT_CHARACTERS = 4
+
+        private const val AUX_FLATTEN_POWER = 0.75
+        private const val AUX_PRIMARY_DAMPEN = 0.55
+        private const val AUX_PRIMARY_MIN_RATIO = 0.85
+        private const val MAX_HOMOPHONES = 5
+        private const val HOMOPHONE_COST_SCALE = 1.4f
+        private const val MAX_HOMOPHONE_DELTA = 3.0f
+        private val EMPTY_CHARS = CharArray(0)
+        private val EMPTY_FLOATS = FloatArray(0)
 
         /** Distance of the entries in the tables that find the text of a word */
         private const val BLOCK = 64

@@ -60,6 +60,17 @@ class GlideRecentWords {
     internal fun cost(keys: String, cost: Float) =
         -ln((PRIOR * next * exp(-cost) + (weights[keys] ?: 0f)) / (PRIOR * next + total))
 
+    /**
+     * Like [cost], with auxiliary-code support: if [keys] was observed directly, uses its full weight;
+     * otherwise blends [AUX_BASE_BLEND] of [baseKeys]'s weight so recently typed base words give a mild
+     * boost without overwhelming exact auxiliary hits.
+     */
+    internal fun costWithAux(keys: String, baseKeys: String, wordCost: Float): Float {
+        val weight = weights[keys]
+            ?: if (baseKeys.isNotEmpty()) (weights[baseKeys] ?: 0f) * AUX_BASE_BLEND else 0f
+        return -ln((PRIOR * next * exp(-wordCost) + weight) / (PRIOR * next + total))
+    }
+
     /** The same for several words that were found in one trace: they may also have been accepted as a whole */
     internal fun jointCost(keys: String, cost: Float): Float {
         val weight = weights[keys] ?: return cost
@@ -72,6 +83,9 @@ class GlideRecentWords {
 
         /** Half of the weight is lost after 300 words */
         const val GROWTH = 1.0023f
+
+        /** Fraction of base-word weight applied when exact auxiliary keys were not observed */
+        const val AUX_BASE_BLEND = 0.25f
 
         const val MAX_WORDS = 1000
         const val MAX_NEXT = 10000f

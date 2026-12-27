@@ -446,4 +446,57 @@ class GlideDecoderTest {
         Assert.assertTrue("$first of $count", first >= count * 0.85)
         Assert.assertTrue("$listed of $count", listed >= count * 0.93)
     }
+
+    @Test
+    fun nonSyllableAuxGetsDiscount() {
+        val withSyllable = TestLexicon().word("ni", "你", 5f).word("px", "票", 8f).aux("ni", "px", '尼', 1f).build()
+        val withoutSyllable = TestLexicon().word("ni", "你", 5f).aux("ni", "px", '尼', 1f).build()
+        val path = TestFinger.draw("nipx")
+        val withCost = GlideDecoder(withSyllable).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
+        val withoutCost = GlideDecoder(withoutSyllable).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
+        Assert.assertTrue("without=$withoutCost with=$withCost", withoutCost < withCost - 0.35f)
+        // Echoing the last syllable letter as the first aux letter (e.g. hcCK) must not get the non-syllable discount
+        val echoedWith = TestLexicon().word("hc", "好", 5f).word("ck", "草", 8f).aux("hc", "ck", '蒿', 1f).build()
+        val echoedWithout = TestLexicon().word("hc", "好", 5f).aux("hc", "ck", '蒿', 1f).build()
+        val echoedPath = TestFinger.draw("hcck")
+        val echoedWithCost = GlideDecoder(echoedWith).decode(echoedPath, TestFinger.layout, DIRECT).first { it.keys == "hcCK" }.cost
+        val echoedWithoutCost = GlideDecoder(echoedWithout).decode(echoedPath, TestFinger.layout, DIRECT).first { it.keys == "hcCK" }.cost
+        Assert.assertEquals(echoedWithCost, echoedWithoutCost, 0.01f)
+    }
+
+    @Test
+    fun restOnRepeatedStartKeyRewardsAux() {
+        val lexicon = TestLexicon().word("uu", "书", 5f).word("uumy", "树木", 8.5f).aux("uu", "my", '树', 1f).build()
+        val decoder = GlideDecoder(lexicon)
+        val base = TestFinger.draw("uumy")
+        val rested = base.restOn('u', 450)
+        fun margin(path: GlidePath): Float {
+            val results = decoder.decode(path, TestFinger.layout, DIRECT)
+            return results.first { it.keys == "uuMY" }.cost - results.first { it.keys == "uumy" }.cost
+        }
+        Assert.assertEquals("uuMY", decoder.decode(rested, TestFinger.layout, DIRECT)[0].keys)
+        Assert.assertTrue("rested margin should drop", margin(rested) < margin(base) - 1f)
+    }
+
+    @Test
+    fun tallOneHandedKeysKeepVerticalTolerance() {
+        val keyWidth = 72f
+        val keyHeight = 162f
+        val cx = FloatArray(26)
+        val cy = FloatArray(26)
+        listOf("qwertyuiop" to 0f, "asdfghjkl" to 0.5f, "zxcvbnm" to 1.5f).forEachIndexed { row, (keys, indent) ->
+            keys.forEachIndexed { col, c ->
+                cx[c - 'a'] = (col + indent + 0.5f) * keyWidth
+                cy[c - 'a'] = (row + 0.5f) * keyHeight
+            }
+        }
+        val narrowLayout = GlideLayout(cx, cy, keyWidth, keyHeight)
+        val basePath = TestFinger.draw("nihc")
+        val scaledX = FloatArray(basePath.size) { basePath.x[it] * (keyWidth / TestFinger.layout.keyWidth) }
+        val shiftedY = FloatArray(basePath.size) { basePath.y[it] + 0.35f * keyHeight }
+        val path = GlidePath(scaledX, shiftedY, basePath.t)
+        val results = decoder.decode(path, narrowLayout, DIRECT)
+        assertContract(results)
+        Assert.assertEquals("nihc", results[0].keys)
+    }
 }

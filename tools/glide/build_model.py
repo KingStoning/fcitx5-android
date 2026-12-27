@@ -59,9 +59,6 @@ END_PRIOR = 5
 END_WEIGHT = 0.35
 MAX_NEXT = 0xffff
 
-TONES = {c: base for base, chars in {
-    'a': 'āáǎà', 'e': 'ēéěè', 'i': 'īíǐì', 'o': 'ōóǒò', 'u': 'ūúǔù', 'v': 'üǖǘǚǜ', 'n': 'ńňǹ', 'm': 'ḿ'
-}.items() for c in chars}
 INITIALS = {'zh': 'v', 'ch': 'i', 'sh': 'u'}
 FINALS = {
     'iu': 'q', 'ei': 'w', 'uan': 'r', 'van': 'r', 'ue': 't', 've': 't', 'un': 'y', 'vn': 'y', 'uo': 'o', 'ie': 'p',
@@ -72,10 +69,13 @@ FINALS = {
 
 def flypy(pinyin):
     """pinyin with tone marks -> two letters of 小鹤双拼, None for anything else"""
-    p = ''.join(TONES.get(c, c) for c in pinyin if not unicodedata.combining(c))
+    p = unicodedata.normalize('NFD', pinyin).replace('u\u0308', 'v')
+    p = ''.join(c for c in p if not unicodedata.combining(c))
     p = {'ng': 'eng', 'n': 'en', 'm': 'me'}.get(p, p)
     if not p or not all('a' <= c <= 'z' for c in p):
         return None
+    if p == 'hm':
+        return 'hm'
     if p[0] in 'aoe':
         if len(p) == 1:
             return p + p
@@ -85,7 +85,10 @@ def flypy(pinyin):
         return final and p[0] + final
     n = 2 if p[:2] in INITIALS else 1
     initial, final = INITIALS.get(p[:n], p[0]), p[n:]
-    if len(final) != 1:
+    if len(final) == 1:
+        if final not in 'aeiouv':
+            return None
+    else:
         final = FINALS.get(final)
     return final and initial + final
 
@@ -117,6 +120,7 @@ def read_wanxiang(path):
     """-> {(text, keys): weight}, {(syllable, aux code, character): weight}, phrases for the bigram"""
     words = collections.defaultdict(float)
     aux = collections.defaultdict(float)
+    zi_readings = set()
     phrases = {}
     for name, lines in open_text(path, [f'{n}.pro.dict.yaml' for n in FILES]):
         kind = name.split('.')[0]
@@ -141,12 +145,17 @@ def read_wanxiang(path):
                 # 嗯 read as ng, everybody types `en`
                 weight *= 0.05
             words[text, keys] += weight * factor
-            if kind == 'zi':
-                # Rime only accepts the first two variants
-                for code in syllables[0].partition(';')[2].split(',')[:2]:
-                    if 1 <= len(code) <= 2 and all('a' <= c <= 'z' for c in code):
-                        aux[keys, code, text] += weight
-            elif factor == 1.0:
+            if kind == 'zi' or (kind == 'duoyin' and len(text) == 1 and (keys, text) not in zi_readings):
+                # Rime only accepts the first two variants; split weight across variants to avoid double-counting
+                variants = [code for code in syllables[0].partition(';')[2].split(',')[:2]
+                            if 1 <= len(code) <= 2 and all('a' <= c <= 'z' for c in code)]
+                if variants:
+                    share = weight / len(variants)
+                    for code in variants:
+                        aux[keys, code, text] += share
+                    if kind == 'zi':
+                        zi_readings.add((keys, text))
+            if kind != 'zi' and factor == 1.0:
                 phrases[text, keys] = max(phrases.get((text, keys), 0.0), weight)
     return words, aux, phrases
 
@@ -409,6 +418,12 @@ def word_pairs(spoken, followed, ended, phrases, probability, codes, max_pairs):
     total = count_by_code(followed)
     ends = count_by_code(ended)
     average = sum(ends.values()) / (sum(ends.values()) + sum(total.values()))
+    running_raw = {
+        keys: math.exp(-cost + RUNNING_FACTOR + RUNNING_FACTOR_PER_CHARACTER * (len(keys) // 2 - 1))
+        for keys, (cost, _) in codes.items()
+    }
+    running_total = sum(running_raw.values()) or 1.0
+    running_prob = {keys: value / running_total for keys, value in running_raw.items()}
     ranked = []
     rest = {}
     for previous in sorted(spoken.keys() | phrases.keys()):
@@ -419,7 +434,7 @@ def word_pairs(spoken, followed, ended, phrases, probability, codes, max_pairs):
         lower = min((PAIR_DISCOUNT * len(row) + PAIR_PRIOR) / (total[previous] + PAIR_PRIOR), 1.0)
         rest[previous] = -math.log(lower * (1 - share))
         for keys in sorted(row.keys() | phrase_row.keys()):
-            running = math.exp(-codes[keys][0] + RUNNING_FACTOR + RUNNING_FACTOR_PER_CHARACTER * (len(keys) // 2 - 1))
+            running = running_prob[keys]
             p = lower * (1 - share) * running
             if share:
                 p += lower * share * phrase_row.get(keys, 0.0) / phrase_total
@@ -446,16 +461,35 @@ def word_pairs(spoken, followed, ended, phrases, probability, codes, max_pairs):
     return result
 
 
-def aux_entries(aux, syllables, min_weight=5.0):
-    """Square root, because aux codes are typed when the wanted character is not the first candidate"""
+def aux_entries(aux, syllables, min_weight=5.0, primary=None):
+    """Power 0.30 and #1 homophone dampening, because aux codes are typed when the wanted character is not #1"""
     grouped = collections.defaultdict(lambda: collections.defaultdict(list))
     for (syllable, code, char), weight in aux.items():
-        if weight >= min_weight and syllable in syllables:
-            grouped[syllable][code].append((-math.sqrt(weight), char))
+        if syllable in syllables and weight > 0:
+            grouped[syllable][code].append((weight, char))
     for syllable, codes in sorted(grouped.items()):
-        total = -sum(w for chars in codes.values() for w, _ in chars)
+        entries = []
+        char_weights = collections.Counter()
         for code, chars in sorted(codes.items()):
-            yield syllable, code, -math.log(-sum(w for w, _ in chars) / total), min(chars)[1]
+            raw = sum(w for w, _ in chars)
+            if raw < min_weight:
+                continue
+            for w, ch in chars:
+                char_weights[ch] += w
+            best_char = min(chars, key=lambda item: (-item[0], item[1]))[1]
+            entries.append([code, raw ** 0.30, best_char])
+        if not entries:
+            continue
+        top_char = primary.get(syllable) if primary is not None else None
+        if top_char is None:
+            top_char = min(char_weights.items(), key=lambda item: (-item[1], item[0]))[0]
+        if len(entries) >= 2:
+            for entry in entries:
+                if entry[2] == top_char:
+                    entry[1] *= 0.30
+        total = sum(entry[1] for entry in entries)
+        for code, score, char in entries:
+            yield syllable, code, -math.log(score / total), char
 
 
 def build(wanxiang, jieba, dialogues, subtitles, drama, path, count, max_pairs):
@@ -481,8 +515,9 @@ def build(wanxiang, jieba, dialogues, subtitles, drama, path, count, max_pairs):
         first[index[keys[:2]]] += math.exp(-cost)
     ratio = bigram_ratio(phrases, probability, syllables, first / first.sum())
     pairs = word_pairs(pairs, followed, ended, phrase_pairs(words, jieba), probability, codes, max_pairs)
+    primary = {k: t for k, (_, t) in codes.items() if len(k) == 2}
     size = write_model(path + '.tmp', [(k, c, t) for k, (c, t) in codes.items()], syllables, -np.log(ratio),
-                       aux_entries(aux, set(syllables)), pairs)
+                       aux_entries(aux, set(syllables), primary=primary), pairs)
     os.replace(path + '.tmp', path)
     model = Model(path)
     with open(path, 'rb') as f:

@@ -86,24 +86,60 @@ class GlideTracker {
         val unit = minOf(keyWidth, key.bottom - key.top)
         var state = State.Undecided
         val points = GlidePoints()
+        var lastTime = downTime
+            private set
         private var downX = 0f
         private var downY = 0f
+        private var prevX = 0f
+        private var prevY = 0f
 
         /** how far from its start the finger was when it was outside of the key */
         private var reach = 0f
+
+        /** how far from its start the finger has ever been, including inside the key */
+        private var maxTravel = 0f
+
+        /** cumulative path length between consecutive samples */
+        private var arcLength = 0f
+
+        /** first timestamp when the pointer moved past stationary tap jitter */
+        private var firstMoveTime: Long? = null
 
         fun add(x: Float, y: Float, time: Long) {
             if (points.size == 0) {
                 downX = x
                 downY = y
+            } else {
+                arcLength += hypot(x - prevX, y - prevY)
             }
+            prevX = x
+            prevY = y
+            lastTime = time
             points.add(x, y, time)
-            if (x !in key.left..key.right || y !in key.top..key.bottom) reach = maxOf(reach, travel)
+            val dist = travel
+            maxTravel = maxOf(maxTravel, dist)
+            if (firstMoveTime == null && dist > MAX_LONG_PRESS_TRAVEL * unit) {
+                firstMoveTime = time
+            }
+            if (isOutside(x, y)) reach = maxOf(reach, dist)
         }
 
         val travel get() = travelTo(points.lastX, points.lastY)
 
         fun travelTo(x: Float, y: Float) = hypot(x - downX, y - downY)
+
+        fun isOutside(x: Float, y: Float) =
+            x !in key.left..key.right || y !in key.top..key.bottom
+
+        /**
+         * Single-key circles (e.g. double-letter glides like "ii", "uu", "aa") have small
+         * straight-line reach and may remain inside the key, so detect them via cumulative
+         * curved arc length combined with minimum straight-line excursion past tap jitter.
+         */
+        private fun isCircle(): Boolean =
+            arcLength >= MIN_CIRCLE_ARC * unit &&
+                maxTravel >= MIN_CIRCLE_REACH * unit &&
+                (!afterTap || arcLength >= maxTravel * MIN_CIRCLE_RATIO)
 
         /**
          * Taps are over soon, and so are those that slip off their key when the finger is lifted.
@@ -112,11 +148,33 @@ class GlideTracker {
          * just as soon.
          */
         fun hasLeftKey(time: Long): Boolean {
+            if (isCircle()) return true
             val extra = if (afterTap) EXTRA_AFTER_TAP else EXTRA
             val decay = if (afterTap) DECAY_AFTER_TAP else DECAY
             val threshold = MIN_TRAVEL + extra * (1 - (time - downTime) / decay).coerceAtLeast(0f)
             return reach >= threshold * unit
         }
+
+        /**
+         * On finger lift, a deliberate fast glide onto a neighbouring key may finish before
+         * [hasLeftKey]'s mid-motion decay expires, whereas a tap that slips off at lift-off
+         * only starts moving shortly before lift.
+         */
+        fun isLiftGlide(x: Float, y: Float, time: Long): Boolean {
+            if (!isOutside(x, y) || travel < MIN_LIFT_TRAVEL * unit) return false
+            val minDt = if (afterTap) MIN_LIFT_TIME_AFTER_TAP else MIN_LIFT_TIME
+            if (time - downTime < minDt) return false
+            val moveTime = firstMoveTime ?: return false
+            return time - moveTime >= MIN_LIFT_MOVE_TIME
+        }
+
+        /**
+         * When another finger touches down during two-handed typing, an undecided pointer that
+         * has already glided clearly onto another key should finish as a glide instead of a tap.
+         */
+        fun isRolloverGlide(): Boolean =
+            hasLeftKey(lastTime) ||
+                (isOutside(points.lastX, points.lastY) && travel >= MIN_ROLLOVER_TRAVEL * unit)
     }
 
     private val pointers = mutableMapOf<Int, Pointer>()
@@ -140,10 +198,18 @@ class GlideTracker {
                     it.state = State.Finished
                     path = it.points.toPath()
                 }
-                State.Undecided -> it.state = State.Tap
+                State.Undecided -> {
+                    if (path == null && it.isRolloverGlide()) {
+                        it.state = State.Finished
+                        path = it.points.toPath()
+                    } else {
+                        it.state = State.Tap
+                    }
+                }
                 else -> {}
             }
         }
+        if (path != null) lastTapTime = null
         return path
     }
 
@@ -191,7 +257,10 @@ class GlideTracker {
             State.Tap -> {}
             State.Undecided, State.Glide -> {
                 pointer.add(x, y, time)
-                if (pointer.state == State.Glide || pointer.hasLeftKey(time)) {
+                if (pointer.state == State.Glide ||
+                    pointer.hasLeftKey(time) ||
+                    pointer.isLiftGlide(x, y, time)
+                ) {
                     lastTapTime = null
                     return pointer.points.toPath()
                 }
@@ -210,16 +279,24 @@ class GlideTracker {
     companion object {
         // distances in key widths, or heights if these are smaller
         private const val MIN_TRAVEL = 0.65f
+        private const val MIN_LIFT_TRAVEL = 0.70f
+        private const val MIN_ROLLOVER_TRAVEL = 0.85f
+        private const val MIN_CIRCLE_ARC = 1.25f
+        private const val MIN_CIRCLE_REACH = 0.30f
+        private const val MIN_CIRCLE_RATIO = 1.5f
         private const val MIN_STRAY = 1.5f
         private const val MAX_LONG_PRESS_TRAVEL = 0.25f
 
         // milliseconds
         private const val AFTER_TAP_TIME = 350L
+        private const val MIN_LIFT_TIME = 40L
+        private const val MIN_LIFT_TIME_AFTER_TAP = 95L
+        private const val MIN_LIFT_MOVE_TIME = 30L
 
         // added to MIN_TRAVEL when the finger touches down, and for how long (milliseconds)
-        private const val EXTRA = 0.6f
-        private const val DECAY = 140f
-        private const val EXTRA_AFTER_TAP = 2f
-        private const val DECAY_AFTER_TAP = 180f
+        private const val EXTRA = 0.55f
+        private const val DECAY = 130f
+        private const val EXTRA_AFTER_TAP = 1.1f
+        private const val DECAY_AFTER_TAP = 140f
     }
 }

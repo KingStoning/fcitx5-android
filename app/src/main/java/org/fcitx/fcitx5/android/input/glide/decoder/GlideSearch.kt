@@ -7,6 +7,7 @@ package org.fcitx.fcitx5.android.input.glide.decoder
 import java.util.Arrays
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -33,6 +34,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         val context = IntArray(capacity)
         /** The current word is not the first one of the trace */
         val isNextWord = BooleanArray(capacity)
+        /** Whether any multi-syllable word in this hypothesis has auxiliary letters attached */
+        val hasWordAux = BooleanArray(capacity)
         /** Language cost without the unfinished word */
         val language = FloatArray(capacity)
         /** Added to it when the unfinished word is not listed among those that follow [context] */
@@ -57,6 +60,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             syllableBefore[to] = syllableBefore[from]
             context[to] = context[from]
             isNextWord[to] = isNextWord[from]
+            hasWordAux[to] = hasWordAux[from]
             language[to] = language[from]
             unlisted[to] = unlisted[from]
             parent[to] = parent[from]
@@ -83,16 +87,20 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
     private val trailAuxLetters = ByteArray(trailCapacity)
     private var trailSize = 0
 
-    // Finished results, unordered
+    // Finished results, unordered, deduplicated by key sequence
     var resultCount = 0
         private set
     val resultCost = FloatArray(MAX_RESULTS)
     /** The part of the cost that does not come from the trace, without weight */
     val resultLanguage = FloatArray(MAX_RESULTS)
+    /** True if any multi-syllable word in the result has auxiliary letters attached */
+    val resultWordAux = BooleanArray(MAX_RESULTS)
     private val resultTrail = IntArray(MAX_RESULTS)
     private val resultNode = IntArray(MAX_RESULTS)
     private val resultAux = IntArray(MAX_RESULTS)
     private val resultAuxLetters = ByteArray(MAX_RESULTS)
+    private val resultHash = LongArray(MAX_RESULTS)
+    private val keyBuilder = StringBuilder(MAX_LETTERS)
     private var worstResult = 0
 
     private val scratch = FloatArray(GlideAnchors.SLOTS)
@@ -165,7 +173,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             }
             add(
                 model.child(node, letter), letter, letterBefore, position + 1, 0, -1,
-                syllableBefore, context, false, language, unlistedCost(context), -1, -1, -1
+                syllableBefore, context, false, false, language, unlistedCost(context), -1, -1, -1
             )
         }
     }
@@ -176,8 +184,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
     /** Adds the hypothesis whose trace costs are in [scratch], unless it is too expensive */
     private fun add(
         node: Int, letter: Int, letterBefore: Int, position: Int, auxLetters: Int, auxEntry: Int,
-        syllableBefore: Int, context: Int, isNextWord: Boolean, language: Float, unlisted: Float,
-        parent: Int, finishedNode: Int, finishedAux: Int
+        syllableBefore: Int, context: Int, isNextWord: Boolean, hasWordAux: Boolean,
+        language: Float, unlisted: Float, parent: Int, finishedNode: Int, finishedAux: Int
     ) {
         var newUnlisted = unlisted
         var priority = GlideAnchors.UNREACHABLE
@@ -195,7 +203,13 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                             model.bigramCost(syllableBefore, syllable)
                 }
             }
-            priority += newUnlisted + parameters.languageWeight * model.prefixCost(node)
+            val minContextCost = if (context < 0) {
+                newUnlisted
+            } else {
+                val minPair = max(model.minPairCost(context), MIN_PAIR_PRIORITY_FLOOR)
+                min(newUnlisted, parameters.languageWeight * parameters.pairWeight * minPair)
+            }
+            priority += minContextCost + parameters.languageWeight * model.prefixCost(node)
         }
         priority += language
         if (priority > limit || priority >= GlideAnchors.UNREACHABLE) return
@@ -213,6 +227,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         next.syllableBefore[i] = syllableBefore.toShort()
         next.context[i] = context
         next.isNextWord[i] = isNextWord
+        next.hasWordAux[i] = hasWordAux
         next.language[i] = language
         next.unlisted[i] = newUnlisted
         next.parent[i] = parent
@@ -264,7 +279,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                 if (!moveTo(i, c)) continue
                 add(
                     model.child(node, c), c, letter, position + 1, 0, -1, level.syllableBefore[i].toInt(),
-                    level.context[i], level.isNextWord[i], newLanguage, level.unlisted[i], trail, -1, -1
+                    level.context[i], level.isNextWord[i], level.hasWordAux[i], newLanguage,
+                    level.unlisted[i], trail, -1, -1
                 )
             }
         }
@@ -279,7 +295,10 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             wordCost += if (listed.isNaN()) {
                 level.unlisted[i]
             } else {
-                parameters.languageWeight * parameters.pairWeight * listed
+                val runningAdjustment = if (!level.isNextWord[i] && position >= 4) {
+                    parameters.nextSyllableCost * (position / 2 - 1)
+                } else 0f
+                parameters.languageWeight * parameters.pairWeight * (listed + runningAdjustment)
             }
             syllable = if (position % 2 == 0) model.syllable(level.letterBefore[i].toInt(), letter) else -1
             if (syllable >= 0 && aux != GlideAux.Off && !isLast) {
@@ -299,7 +318,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         val isKnown = auxLetters == 0 && context >= 0
         if (end < GlideAnchors.UNREACHABLE) {
             val endCost = if (isKnown && level.isNextWord[i]) parameters.endWeight * model.endCost(context) else 0f
-            addResult(end, wordCost + endCost, trail, node, auxEntry, auxLetters)
+            addResult(end, wordCost + endCost, trail, node, auxEntry, auxLetters, level.hasWordAux[i])
         }
         if (isLast) return
         if (auxLetters > 0) wordCost += parameters.auxInPhraseCost
@@ -311,7 +330,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             letters = letters and (letters - 1)
             if (!moveTo(i, c)) continue
             add(
-                model.child(0, c), c, -1, 1, 0, -1, syllable, context, true,
+                model.child(0, c), c, -1, 1, 0, -1, syllable, context, true, level.hasWordAux[i],
                 wordCost + parameters.nextWordCost, unlisted, trail, node, if (auxLetters == 0) -1 else auxEntry
             )
         }
@@ -338,19 +357,25 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
     private fun extendWithAux(i: Int, trail: Int, syllable: Int, language: Float) {
         val end = model.auxStart[syllable + 1]
         var entry = model.auxStart[syllable]
+        val wordAux = current.hasWordAux[i] || current.position[i] > 2
         while (entry < end) {
             // codes with the same first letter are next to each other
             val c = model.auxFirst[entry].toInt()
             var probability = 0.0
             var best = entry
+            var bestCost = model.auxScoreCost(entry)
             while (entry < end && model.auxFirst[entry].toInt() == c) {
-                probability += exp(-model.auxCost(entry).toDouble())
-                if (model.auxCost(entry) < model.auxCost(best)) best = entry
+                val entryCost = model.auxScoreCost(entry)
+                probability += exp(-entryCost.toDouble())
+                if (entryCost < bestCost) {
+                    best = entry
+                    bestCost = entryCost
+                }
                 entry++
             }
-            if (!moveTo(i, c)) continue
+            if (!moveTo(i, c, applyAuxRest = true)) continue
             add(
-                current.node[i], c, -1, 0, 1, best, syllable, -1, false,
+                current.node[i], c, -1, 0, 1, best, syllable, -1, current.isNextWord[i], wordAux,
                 language - parameters.languageWeight * ln(probability).toFloat(), 0f, trail, -1, -1
             )
         }
@@ -360,17 +385,21 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         val first = current.letter[i]
         var probability = 0.0
         for (entry in model.auxStart[syllable] until model.auxStart[syllable + 1]) {
-            if (model.auxFirst[entry] == first) probability += exp(-model.auxCost(entry).toDouble())
+            if (model.auxFirst[entry] == first) probability += exp(-model.auxScoreCost(entry).toDouble())
         }
         val firstCost = -ln(probability).toFloat()
+        val lastSyllableLetter = if (current.parent[i] >= 0) trailLetter[current.parent[i]].toInt() else -1
         for (entry in model.auxStart[syllable] until model.auxStart[syllable + 1]) {
             if (model.auxFirst[entry] != first || model.auxSecond[entry] == GlideModel.NO_LETTER) continue
             val c = model.auxSecond[entry].toInt()
             if (!moveTo(i, c)) continue
+            val nonSyllableBonus = if (!model.isSyllable(first.toInt(), c) &&
+                first.toInt() != lastSyllableLetter && c != first.toInt()
+            ) parameters.auxNonSyllableDiscount else 0f
             add(
-                current.node[i], c, -1, 0, 2, entry, syllable, -1, false,
-                language + parameters.languageWeight * (model.auxCost(entry) - firstCost) +
-                        parameters.auxTwoLettersCost, 0f, trail, -1, -1
+                current.node[i], c, -1, 0, 2, entry, syllable, -1, current.isNextWord[i], current.hasWordAux[i],
+                language + parameters.languageWeight * (model.auxScoreCost(entry) - firstCost) +
+                        parameters.auxTwoLettersCost - nonSyllableBonus, 0f, trail, -1, -1
             )
         }
     }
@@ -379,7 +408,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
      * Fills [scratch] with the trace costs of hypothesis [i] after it goes on to letter [to]
      * @return false if there is no way
      */
-    private fun moveTo(i: Int, to: Int): Boolean {
+    private fun moveTo(i: Int, to: Int, applyAuxRest: Boolean = false): Boolean {
         if (anchors.letters ushr to and 1 == 0) return false
         val fromSlot = current.letter[i] * GlideAnchors.SLOTS
         val toSlot = to * GlideAnchors.SLOTS
@@ -401,11 +430,13 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                 val f = Integer.numberOfTrailingZeros(fromSlots)
                 fromSlots = fromSlots and (fromSlots - 1)
                 val before = current.trace[i * GlideAnchors.SLOTS + f]
-                if (before >= best) continue
+                if (before >= GlideAnchors.UNREACHABLE) continue
+                val restBonus = if (applyAuxRest) anchors.auxRestBonus[fromSlot + f] else 0f
+                if (before - restBonus >= best && fromSlot + f != toSlot + t) continue
                 val transition = if (stays != null && fromSlot + f == toSlot + t) stays[toSlot + t] else {
                     anchors.transition[(fromSlot + f) * GlideAnchors.COUNT + toSlot + t]
                 }
-                best = min(best, before + transition)
+                best = min(best, before - restBonus + transition)
             }
             if (best < GlideAnchors.UNREACHABLE) {
                 scratch[t] = best + anchors.cost[toSlot + t]
@@ -415,22 +446,71 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         return reachable
     }
 
-    private fun addResult(traceCost: Float, language: Float, trail: Int, node: Int, aux: Int, auxLetters: Int) {
+    private fun keyHash(trail: Int): Long {
+        var h = FNV_OFFSET_BASIS
+        var t = trail
+        while (t >= 0) {
+            val code = (if (trailAuxLetters[t] > 0) 32 else 0) or (trailLetter[t].toInt() and 31)
+            h = (h xor code.toLong()) * FNV_PRIME
+            t = trailParent[t]
+        }
+        return h
+    }
+
+    private fun sameKeys(a: Int, b: Int): Boolean {
+        var ta = a
+        var tb = b
+        while (ta >= 0 && tb >= 0) {
+            if (trailLetter[ta] != trailLetter[tb] ||
+                (trailAuxLetters[ta] > 0) != (trailAuxLetters[tb] > 0)
+            ) return false
+            ta = trailParent[ta]
+            tb = trailParent[tb]
+        }
+        return ta == tb
+    }
+
+    private fun keysOf(trail: Int): String {
+        keyBuilder.setLength(0)
+        var t = trail
+        while (t >= 0) {
+            keyBuilder.append((if (trailAuxLetters[t] > 0) 'A' else 'a') + trailLetter[t].toInt())
+            t = trailParent[t]
+        }
+        return keyBuilder.reverse().toString()
+    }
+
+    private fun addResult(
+        traceCost: Float, language: Float, trail: Int, node: Int, aux: Int, auxLetters: Int, hasWordAux: Boolean
+    ) {
         val cost = traceCost + language
+        if (resultCount == MAX_RESULTS && cost >= resultCost[worstResult]) return
+        val hash = keyHash(trail)
+        var existing = -1
+        for (j in 0 until resultCount) {
+            if (resultHash[j] == hash && sameKeys(resultTrail[j], trail)) {
+                existing = j
+                break
+            }
+        }
         val i: Int
-        if (resultCount < MAX_RESULTS) {
+        if (existing >= 0) {
+            if (cost >= resultCost[existing]) return
+            i = existing
+        } else if (resultCount < MAX_RESULTS) {
             i = resultCount++
         } else {
-            if (cost >= resultCost[worstResult]) return
             i = worstResult
         }
         resultCost[i] = cost
         resultLanguage[i] = language
+        resultWordAux[i] = hasWordAux
         resultTrail[i] = trail
         resultNode[i] = node
         resultAux[i] = if (auxLetters == 0) -1 else aux
         resultAuxLetters[i] = auxLetters.toByte()
-        if (resultCount == MAX_RESULTS) {
+        resultHash[i] = hash
+        if (resultCount == MAX_RESULTS && (existing < 0 || existing == worstResult)) {
             worstResult = 0
             for (j in 1 until MAX_RESULTS) if (resultCost[j] > resultCost[worstResult]) worstResult = j
         }
@@ -462,15 +542,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         return mask ushr 1
     }
 
-    fun keys(result: Int): String {
-        val builder = StringBuilder()
-        var trail = resultTrail[result]
-        while (trail >= 0) {
-            builder.append((if (trailAuxLetters[trail] > 0) 'A' else 'a') + trailLetter[trail].toInt())
-            trail = trailParent[trail]
-        }
-        return builder.reverse().toString()
-    }
+    fun keys(result: Int): String = keysOf(resultTrail[result])
 
     /** Texts of the words of a result, in order */
     fun words(result: Int): List<String> {
@@ -512,5 +584,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         /** including auxiliary letters */
         const val MAX_LETTERS = 20
         const val MAX_RESULTS = 128
+        private const val MIN_PAIR_PRIORITY_FLOOR = -1.5f
+        private const val FNV_OFFSET_BASIS = -3750763034362895579L
+        private const val FNV_PRIME = 1099511628211L
     }
 }

@@ -26,6 +26,26 @@ class GlideGrammar private constructor(
     /** Start of each character of the context */
     private val contextStart = IntArray(MAX_CHARACTERS)
 
+    /** End byte offset in [wordBytes] after each encoded character of the queried word */
+    private val wordCharEnd = IntArray(MAX_WORD_CHARS)
+
+    /** Cached trie node and character length for each context suffix in [prepareContext] */
+    private val cachedContextNode = IntArray(MAX_CONTEXT_CHARS)
+    private val cachedContextChars = IntArray(MAX_CONTEXT_CHARS)
+    private var cachedContextCount = 0
+
+    /** Separate scratch buffers for [endWeight] and [exactWeight] so they never disturb prepared context state */
+    private val endBytes = ByteArray(MAX_GRAM_CHARS * MAX_CHARACTER_BYTES)
+    private val endStart = IntArray(MAX_EOS_CHARS)
+
+    /** Results of the latest [query] or [queryPrepared] call */
+    internal var lastWeight: Float = 0f
+        private set
+    internal var lastLength: Int = 0
+        private set
+    internal var lastFullMatch: Boolean = false
+        private set
+
     /**
      * @return ln of the weight of the best known combination of some last characters of [context] and
      * some first characters of [word], 0 if there is none
@@ -67,6 +87,210 @@ class GlideGrammar private constructor(
         return best / VALUE_SCALE
     }
 
+    /**
+     * Walks the trie once for each suffix of the last [MAX_CONTEXT_CHARS] code points of [context]
+     * so repeated [queryPrepared] calls share the context prefix traversal.
+     */
+    internal fun prepareContext(context: String) {
+        var from = context.length
+        var count = 0
+        while (from > 0 && count < MAX_CONTEXT_CHARS) {
+            from = context.offsetByCodePoints(from, -1)
+            count++
+        }
+        var contextEnd = 0
+        for (i in 0 until count) {
+            val character = context.codePointAt(from)
+            contextStart[i] = contextEnd
+            contextEnd = encode(character, contextBytes, contextEnd)
+            from += Character.charCount(character)
+        }
+        cachedContextCount = count
+        for (i in 0 until count) {
+            var node = 0
+            var pos = contextStart[i]
+            while (pos < contextEnd && node >= 0) {
+                node = child(node, contextBytes[pos++])
+            }
+            cachedContextNode[i] = node
+            cachedContextChars[i] = count - i
+        }
+    }
+
+    /**
+     * Queries [word] against the context prepared by [prepareContext], preferring full-word matches
+     * and checking trie values strictly at character boundaries.
+     */
+    internal fun queryPrepared(word: String): Float {
+        lastWeight = 0f
+        lastLength = 0
+        lastFullMatch = false
+        if (cachedContextCount == 0 || word.isEmpty()) return 0f
+
+        var wordEnd = 0
+        var next = 0
+        var wordChars = 0
+        while (next < word.length && wordChars < MAX_WORD_CHARS) {
+            val character = word.codePointAt(next)
+            wordEnd = encode(character, wordBytes, wordEnd)
+            wordCharEnd[wordChars++] = wordEnd
+            next += Character.charCount(character)
+        }
+        if (wordChars == 0) return 0f
+        val isWholeWord = next == word.length
+
+        var found = false
+        var bestSurplus = Float.NEGATIVE_INFINITY
+        var bestLen = 0
+        var bestWeight = 0f
+
+        // Pass 1: full word matches only (no partial-word leakage)
+        if (isWholeWord) {
+            for (i in 0 until cachedContextCount) {
+                var node = cachedContextNode[i]
+                if (node < 0) continue
+                val totalLen = cachedContextChars[i] + wordChars
+                if (totalLen > MAX_GRAM_CHARS) continue
+                var pos = 0
+                while (pos < wordEnd && node >= 0) {
+                    node = child(node, wordBytes[pos++])
+                }
+                if (node >= 0) {
+                    val raw = value(node)
+                    if (raw > 0) {
+                        val w = raw / VALUE_SCALE
+                        val surplus = (w - NEUTRAL[totalLen]) + (totalLen - 2) * LENGTH_SPECIFICITY_BONUS
+                        if (!found || isBetterMatch(surplus, totalLen, w, bestSurplus, bestLen, bestWeight)) {
+                            found = true
+                            bestSurplus = surplus
+                            bestLen = totalLen
+                            bestWeight = w
+                        }
+                    }
+                }
+            }
+            if (found) {
+                lastWeight = bestWeight
+                lastLength = bestLen
+                lastFullMatch = true
+                return bestWeight
+            }
+        }
+
+        // Pass 2: fallback to character-boundary prefix matches of [word]
+        val maxPrefixChars = if (isWholeWord) wordChars - 1 else wordChars
+        if (maxPrefixChars > 0) {
+            for (i in 0 until cachedContextCount) {
+                var node = cachedContextNode[i]
+                if (node < 0) continue
+                val ctxChars = cachedContextChars[i]
+                var pos = 0
+                for (c in 0 until maxPrefixChars) {
+                    val totalLen = ctxChars + c + 1
+                    if (totalLen > MAX_GRAM_CHARS) break
+                    val end = wordCharEnd[c]
+                    while (pos < end && node >= 0) {
+                        node = child(node, wordBytes[pos++])
+                    }
+                    if (node < 0) break
+                    val raw = value(node)
+                    if (raw > 0) {
+                        val w = raw / VALUE_SCALE
+                        val surplus = (w - NEUTRAL[totalLen]) + (totalLen - 2) * LENGTH_SPECIFICITY_BONUS
+                        if (!found || isBetterMatch(surplus, totalLen, w, bestSurplus, bestLen, bestWeight)) {
+                            found = true
+                            bestSurplus = surplus
+                            bestLen = totalLen
+                            bestWeight = w
+                        }
+                    }
+                }
+            }
+            if (found) {
+                lastWeight = bestWeight
+                lastLength = bestLen
+                lastFullMatch = false
+                return bestWeight
+            }
+        }
+
+        return 0f
+    }
+
+    internal fun query(context: String, word: String): Float {
+        prepareContext(context)
+        return queryPrepared(word)
+    }
+
+    /**
+     * Queries end-of-sentence (`$`) weight for suffixes of [word] of length 1..3.
+     * @return best ln weight found, or 0 if none
+     */
+    internal fun endWeight(word: String): Float {
+        if (word.isEmpty()) return 0f
+        var from = word.length
+        var count = 0
+        while (from > 0 && count < MAX_EOS_CHARS) {
+            from = word.offsetByCodePoints(from, -1)
+            count++
+        }
+        var endEnd = 0
+        for (i in 0 until count) {
+            val character = word.codePointAt(from)
+            endStart[i] = endEnd
+            endEnd = encode(character, endBytes, endEnd)
+            from += Character.charCount(character)
+        }
+        var best = 0
+        for (i in 0 until count) {
+            var node = 0
+            var pos = endStart[i]
+            while (pos < endEnd && node >= 0) {
+                node = child(node, endBytes[pos++])
+            }
+            if (node >= 0) {
+                node = child(node, EOS_BYTE)
+                if (node >= 0) best = maxOf(best, value(node))
+            }
+        }
+        return best / VALUE_SCALE
+    }
+
+    /**
+     * Queries the exact n-gram weight for [word] when it has 2..[MAX_GRAM_CHARS] code points,
+     * walking from trie root 0 with [endBytes] so prepared context state is never clobbered.
+     * @return ln weight if found, or 0 if not found or outside length bounds
+     */
+    internal fun exactWeight(word: String): Float {
+        if (word.isEmpty()) return 0f
+        var end = 0
+        var next = 0
+        var count = 0
+        while (next < word.length) {
+            if (count == MAX_GRAM_CHARS) return 0f
+            val character = word.codePointAt(next)
+            end = encode(character, endBytes, end)
+            next += Character.charCount(character)
+            count++
+        }
+        if (count < 2) return 0f
+        var node = 0
+        var pos = 0
+        while (pos < end && node >= 0) {
+            node = child(node, endBytes[pos++])
+        }
+        return if (node >= 0) value(node) / VALUE_SCALE else 0f
+    }
+
+    private fun isBetterMatch(
+        surplus: Float, len: Int, weight: Float,
+        bestSurplus: Float, bestLen: Int, bestWeight: Float
+    ): Boolean {
+        if (surplus != bestSurplus) return surplus > bestSurplus
+        if (len != bestLen) return len > bestLen
+        return weight > bestWeight
+    }
+
     private fun unit(index: Int) = if (index in 0 until size) data.getInt(start + 4 * index) else 0
 
     /** @return the node after [node] with the label [byte], or -1 */
@@ -96,7 +320,16 @@ class GlideGrammar private constructor(
 
         /** Characters before and after the place where two words meet */
         internal const val MAX_CHARACTERS = 5
+        private const val MAX_GRAM_CHARS = 5
+        private const val MAX_CONTEXT_CHARS = 4
+        private const val MAX_WORD_CHARS = MAX_GRAM_CHARS - 1
+        private const val MAX_EOS_CHARS = 3
+        private const val EOS_BYTE: Byte = '$'.code.toByte()
         private const val MAX_CHARACTER_BYTES = 6
+
+        /** Baseline neutral ln-weights per n-gram character length for length-normalized selection */
+        private val NEUTRAL = floatArrayOf(0f, 0f, 10.4f, 13.8f, 16.4f, 20.0f)
+        private const val LENGTH_SPECIFICITY_BONUS = 0.65f
 
         /**
          * @param buffer the whole file, usually mapped into memory. It is only read, never copied.

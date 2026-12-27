@@ -41,9 +41,49 @@ class RimeSchemeTest {
         assertEquals(RimeScheme.Flypy(GlideAux.Slash), detect("xform/Ⅲ//", aux, "xform/ⅲ//"))
         assertEquals(RimeScheme.Flypy(GlideAux.Off), detect("xform/Ⅲ//"))
         assertEquals(RimeScheme.Flypy(GlideAux.Off), detect("erase/^xx/", id = "double_pinyin_flypy"))
+        assertEquals(RimeScheme.Flypy(GlideAux.Direct), detect("erase/^xx/", aux, id = "double_pinyin_flypy"))
+        assertEquals(
+            RimeScheme.Flypy(GlideAux.Slash),
+            detect("erase/^xx/", aux, "xform/ⅲ//", id = "double_pinyin_flypy")
+        )
         // truncated while deploying
         assertEquals(RimeScheme.Unknown, detect())
         assertEquals(RimeScheme.Unknown, RimeScheme.detect("wanxiang_pro", emptySequence()))
+    }
+
+    @Test
+    fun commentsAndBlankLines() {
+        val yaml = """
+            schema:
+              # display name
+
+              name: "万象拼音PRO"
+            grammar:
+              # language model
+              language: "model"
+            speller:
+              # comment before algebra
+
+              algebra:
+                # comment inside algebra
+                - "xform/Ⅲ//"
+
+                - "$aux"
+              alphabet: zyxwvutsrqponmlkjihgfedcba
+        """.trimIndent()
+        assertEquals(RimeScheme.Flypy(GlideAux.Direct), RimeScheme.detect("wanxiang_pro", yaml.lineSequence()))
+        assertEquals("万象拼音PRO", RimeScheme.schemaName(yaml.lineSequence()))
+        assertEquals("model", RimeScheme.grammar(yaml.lineSequence()))
+        val defaultYaml = """
+            schema_list:
+              # primary
+              - schema: wanxiang_pro
+
+              - schema: rime_ice
+            switcher:
+              - schema: x
+        """.trimIndent()
+        assertEquals(listOf("wanxiang_pro", "rime_ice"), RimeScheme.schemaList(defaultYaml.lineSequence()))
     }
 
     @Test

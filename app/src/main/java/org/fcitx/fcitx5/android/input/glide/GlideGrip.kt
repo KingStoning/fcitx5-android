@@ -12,10 +12,15 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlideThumb
  *
  * @param thumb of the hand that holds the phone upright, null for other fingers
  */
-class GlideGrip(val landscape: Boolean, val thumb: GlideThumb? = null, val leftHand: Boolean = false) {
+class GlideGrip(
+    val landscape: Boolean,
+    val thumb: GlideThumb? = null,
+    val leftHand: Boolean = false,
+    val oneHanded: Boolean = false
+) {
     companion object {
         /** Thumb of the hand that holds the phone upright, relative to [container] of the keys */
-        fun ofThumb(container: View, leftHand: Boolean): GlideGrip {
+        fun ofThumb(container: View, leftHand: Boolean, oneHanded: Boolean = false): GlideGrip {
             // as large as the screen
             val root = container.rootView
             val location = IntArray(2).also { container.getLocationInWindow(it) }
@@ -24,7 +29,7 @@ class GlideGrip(val landscape: Boolean, val thumb: GlideThumb? = null, val leftH
                 (root.height - location[1]).toFloat(),
                 root.width.toFloat()
             )
-            return GlideGrip(landscape = false, thumb, leftHand)
+            return GlideGrip(landscape = false, thumb, leftHand, oneHanded)
         }
     }
 }

@@ -65,6 +65,7 @@ class GlideProfile {
 
     private val trace by lazy { GlideTrace() }
     private val matcher by lazy { GlideMatcher(GlideParameters()) }
+    private val thumbMatcher by lazy { GlideMatcher(GlideParameters.forThumb()) }
     private val letters by lazy { ByteArray(GlideSearch.MAX_LETTERS) }
 
     internal fun offsetX(role: Int, letter: Int) = roleX[role].value + keyX[letter].value
@@ -91,10 +92,11 @@ class GlideProfile {
      * @param confirmed the user has picked them from the alternatives
      * @param probability of the result as [GlideResult.probability], doubtful results are ignored unless [confirmed]
      * @param thumb as [GlideDecoder.thumb] when the trace was decoded
+     * @param auxEnabled whether auxiliary codes were enabled when the trace was decoded
      */
     fun observe(
         path: GlidePath, layout: GlideLayout, keys: String, confirmed: Boolean, probability: Float,
-        thumb: GlideThumb? = null
+        thumb: GlideThumb? = null, auxEnabled: Boolean = true
     ) {
         val weight = if (confirmed) 1f else probability
         if (!(weight >= MIN_PROBABILITY) || keys.isEmpty() || keys.length > letters.size) return
@@ -104,28 +106,28 @@ class GlideProfile {
             letters[i] = letter.toByte()
         }
         if (!trace.load(path, layout, thumb, pull)) return
-        // always with the same parameters, also for thumbs: they are the scale for the errors
-        matcher.load(trace, this)
-        if (matcher.cost(letters, keys.length) == Float.MAX_VALUE) return
+        val activeMatcher = if (thumb != null) thumbMatcher else matcher
+        activeMatcher.load(trace, this)
+        if (activeMatcher.cost(letters, keys.length) == Float.MAX_VALUE) return
         // a trace that is far from these keys has other reasons than habits
-        val error = matcher.meanSquareError
+        val error = activeMatcher.meanSquareError
         if (error > MAX_ERROR) return
-        for (k in 0 until matcher.keyCount) {
-            val letter = matcher.key(k)
-            val role = matcher.role(k)
+        for (k in 0 until activeMatcher.keyCount) {
+            val letter = activeMatcher.key(k)
+            val role = activeMatcher.role(k)
             // a trace around a single key would never have been one if the finger had not moved
-            if (matcher.isRepeated(k) && matcher.key(0) != matcher.key(1)) {
-                moves.add(if (matcher.hasMoved(k)) 1f else 0f, weight)
-                rests.add(if (matcher.hasRested(k)) 1f else 0f, weight)
+            if (activeMatcher.isRepeated(k) && activeMatcher.key(0) != activeMatcher.key(1)) {
+                moves.add(if (activeMatcher.hasMoved(k)) 1f else 0f, weight)
+                rests.add(if (activeMatcher.hasRested(k)) 1f else 0f, weight)
             }
-            var dx = trace.x[matcher.point(k)] - trace.keyX[letter] - trace.reach.shiftX[letter]
-            var dy = trace.y[matcher.point(k)] - trace.keyY[letter] - trace.reach.shiftY[letter]
-            learnPull(k, dx, dy, weight)
+            var dx = trace.x[activeMatcher.point(k)] - trace.keyX[letter] - trace.reach.shiftX[letter]
+            var dy = trace.y[activeMatcher.point(k)] - trace.keyY[letter] - trace.reach.shiftY[letter]
+            learnPull(activeMatcher, k, dx, dy, weight)
             if (role != MIDDLE) {
                 val along = if (role == START) alongStart else alongEnd
                 val next = if (role == START) 1 else k
-                val ux = matcher.directionX(next)
-                val uy = matcher.directionY(next)
+                val ux = activeMatcher.directionX(next)
+                val uy = activeMatcher.directionY(next)
                 // there's no direction if it's always the same key
                 if (ux != 0f || uy != 0f) {
                     along.add((dx - offsetX(role, letter)) * ux + (dy - offsetY(role, letter)) * uy, weight)
@@ -136,27 +138,27 @@ class GlideProfile {
             // keys in the middle are only useful across the direction of the movement, but on average that's enough
             keyX[letter].add(dx - roleX[role].value, weight)
             keyY[letter].add(dy - roleY[role].value, weight)
-            val share = if (role == MIDDLE) weight / (matcher.keyCount - 2) else weight
+            val share = if (role == MIDDLE) weight / (activeMatcher.keyCount - 2) else weight
             roleX[role].add(dx - keyX[letter].value, share)
             roleY[role].add(dy - keyY[letter].value, share)
         }
         variance.add(error / TYPICAL_ERROR, weight)
-        auxRate.add(if (keys.any { it in 'A'..'Z' }) 1f else 0f, weight)
+        if (auxEnabled) auxRate.add(if (keys.any { it in 'A'..'Z' }) 1f else 0f, weight)
         if (count < Int.MAX_VALUE) count++
     }
 
     /** @param dx distance of the finger from the place where it was expected with the current [pull] */
-    private fun learnPull(k: Int, dx: Float, dy: Float, weight: Float) {
-        val letter = matcher.key(k)
+    private fun learnPull(activeMatcher: GlideMatcher, k: Int, dx: Float, dy: Float, weight: Float) {
+        val letter = activeMatcher.key(k)
         val x = trace.reach.pullX[letter]
         val y = trace.reach.pullY[letter]
-        val role = matcher.role(k)
+        val role = activeMatcher.role(k)
         val along = if (role == START) startAlong else if (role == END) endAlong else 0f
         val next = if (role == START) 1 else k
-        val ux = matcher.directionX(next)
-        val uy = matcher.directionY(next)
+        val ux = activeMatcher.directionX(next)
+        val uy = activeMatcher.directionY(next)
         // where the finger just passes a key, it can't be seen what it aimed at in the direction of movement
-        val hidden = matcher.pass(k) * (x * ux + y * uy)
+        val hidden = activeMatcher.pass(k) * (x * ux + y * uy)
         val visibleX = x - hidden * ux
         val visibleY = y - hidden * uy
         val evidence = visibleX * x + visibleY * y
@@ -199,7 +201,7 @@ class GlideProfile {
         private const val ALONG_PRIOR = 25f
         private const val ALONG_MEMORY = 60f
         // here an observation counts as the square of the shift by a pull of 1, in key widths
-        private const val PULL_PRIOR = 6f
+        private const val PULL_PRIOR = 3.5f
         private const val PULL_MEMORY = 250f
         private const val VARIANCE_PRIOR = 40f
         private const val VARIANCE_MEMORY = 100f
@@ -220,16 +222,16 @@ class GlideProfile {
 
         private const val MAX_LN_SCALE = 0.3f
 
-        private const val AUX_RATE = 0.03f
-        private const val AUX_PRIOR = 30f
+        private const val AUX_RATE = 0.045f
+        private const val AUX_PRIOR = 18f
         private const val AUX_MEMORY = 120f
 
         /** No higher, or it would be too hard to begin to use auxiliary letters */
-        private const val MAX_AUX_COST = 1.2f
+        private const val MAX_AUX_COST = 0.65f
         private const val MIN_AUX_COST = -3f
 
         internal const val MOVE_RATE = 0.22f
-        internal const val REST_RATE = 0.2f
+        internal const val REST_RATE = 0.26f
         private const val REPEAT_PRIOR = 12f
         private const val REPEAT_MEMORY = 60f
         private const val MIN_RATE = 0.06f

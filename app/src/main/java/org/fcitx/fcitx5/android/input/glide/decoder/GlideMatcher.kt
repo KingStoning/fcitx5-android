@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.input.glide.decoder
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
@@ -24,6 +25,7 @@ import kotlin.math.sqrt
 internal class GlideMatcher(private val parameters: GlideParameters) {
     private lateinit var trace: GlideTrace
     private var profile: GlideProfile? = null
+    private var invYScale = 1f
 
     /** Points of the trace near each letter, in the order of the trace: [near] from letter * size to + [nearCount] */
     private val near = ShortArray(GlideModel.LETTERS * GlideTrace.MAX_POINTS)
@@ -113,11 +115,17 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         this.trace = trace
         this.profile = profile
         val size = trace.size
+        val nearYScale = 1f + (trace.aspectY - 1f) * 0.55f
+        val yScale = 1f + max(trace.aspectY - 1.45f, 0f) * 0.8f
+        invYScale = 1f / yScale
         for (letter in 0 until GlideModel.LETTERS) {
+            val ox = (profile?.offsetX(GlideProfile.MIDDLE, letter) ?: 0f) + trace.reach.shiftX[letter]
+            val oy = (profile?.offsetY(GlideProfile.MIDDLE, letter) ?: GlideParameters.TOUCH_OFFSET) +
+                    trace.reach.shiftY[letter]
             var count = 0
             for (i in 0 until size) {
-                val dx = trace.x[i] - trace.keyX[letter] - trace.reach.shiftX[letter]
-                val dy = trace.y[i] - trace.keyY[letter] - trace.reach.shiftY[letter]
+                val dx = trace.x[i] - trace.keyX[letter] - ox
+                val dy = (trace.y[i] - trace.keyY[letter] - oy) / nearYScale
                 if (dx * dx + dy * dy < MAX_DISTANCE * MAX_DISTANCE) near[letter * size + count++] = i.toShort()
             }
             nearCount[letter] = count
@@ -182,18 +190,28 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
 
     private fun isOnlyKey(keys: Int) = keys == 2 && key[0] == key[1]
 
+    private fun isNearOnlyKey(): Boolean {
+        val k0 = key[0]
+        val cx = trace.keyX[k0] + trace.reach.shiftX[k0]
+        val cy = trace.keyY[k0] + trace.reach.shiftY[k0]
+        val maxSq = ONLY_KEY_RADIUS * ONLY_KEY_RADIUS
+        for (i in 0 until trace.size) {
+            val dx = trace.x[i] - cx
+            val dy = (trace.y[i] - cy) * invYScale
+            if (dx * dx + dy * dy > maxSq) return false
+        }
+        return true
+    }
+
     /** Cost of the way of a trace that belongs to one key: straight, or anything around it */
     private fun onlyKeyCost(): Float {
         val cost = bendCost(0, trace.size - 1)
-        return if (nearCount[key[0]] == trace.size) min(cost, onlyKeyMoveCost()) else cost
+        return if (isNearOnlyKey()) min(cost, onlyKeyMoveCost()) else cost
     }
 
     private fun onlyKeyMoveCost(): Float {
-        val circle = trace.circleAt(0, trace.size - 1)
-        val cost = if (circle < 0) parameters.onlyKeyMoveCost else {
-            min(parameters.onlyKeyMoveCost, parameters.circleCost - parameters.circleOdds(trace, circle))
-        }
-        return cost - ln(profile?.moveRate ?: GlideProfile.MOVE_RATE)
+        // circleOdds is already counted in signCost(0, 0) via repeatEvidence when stays[0] > 0
+        return parameters.onlyKeyMoveCost - ln(profile?.moveRate ?: GlideProfile.MOVE_RATE)
     }
 
     /**
@@ -381,8 +399,10 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
 
     private fun distanceCost(k: Int, point: Int): Float {
         val ex = trace.x[point] - trace.keyX[key[k]] - meanX[k]
-        val ey = trace.y[point] - trace.keyY[key[k]] - meanY[k]
-        return (wxx[k] * ex * ex + 2 * wxy[k] * ex * ey + wyy[k] * ey * ey) / 2
+        val ey = (trace.y[point] - trace.keyY[key[k]] - meanY[k]) * invYScale
+        val q = (wxx[k] * ex * ex + 2 * wxy[k] * ex * ey + wyy[k] * ey * ey) / 2
+        if (q < OUTLIER_FAST_THRESHOLD) return q
+        return max(min(q, MATCH_OUTLIER_COST) - ln(1f + exp(-abs(q - MATCH_OUTLIER_COST))), 0f)
     }
 
     /** What was counted at repeated key [k] - 1 and is counted again at [k] */
@@ -421,14 +441,27 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         var k = -1
         for (i in 0 until count) {
             if (k < 0 || key[k] != letters[i].toInt()) k++
-            if (beforeAux ushr i and 1 != 0 && i < count - 1 && letters[i + 1] == letters[i] &&
-                hasMoved[k]
-            ) cost += parameters.auxMoveCost
-            // the finger also rests at both ends, for other reasons
-            if (beforeAux ushr i and 1 == 0 || k == 0 || k == keyCount - 1) continue
-            val rest = ln(trace.restNear(points[k]) / parameters.auxRestTime) /
-                    ln(parameters.auxLongRestTime / parameters.auxRestTime)
-            cost -= parameters.auxRestWeight * rest.coerceIn(0f, 1f)
+            if (beforeAux ushr i and 1 == 0) continue
+            val echoesAux = i < count - 1 && letters[i + 1] == letters[i]
+            if (echoesAux && stays[k] == 1 && hasMoved[k]) cost += parameters.auxMoveCost
+            val isEndKey = k == 0 || k == keyCount - 1
+            // the finger also rests at both ends, for other reasons, unless the key was repeated there
+            if (isEndKey && stays[k] == 0) continue
+            val paceRest = trace.paceRestNear(points[k])
+            // A normal ~120ms repeat dwell on a repeated start/end key (e.g. uu in uuru) already accumulates
+            // ~200-280ms restNear; require a clearly longer deliberate aux pause there.
+            val restStart = if (isEndKey) parameters.auxRepeatedEndRestTime else parameters.auxRestTime
+            if (paceRest <= restStart) continue
+            val restEnd = if (isEndKey) parameters.auxRepeatedEndLongRestTime else parameters.auxLongRestTime
+            val rest = ln(paceRest / restStart) / ln(restEnd / restStart)
+            var bonus = parameters.auxRestWeight * rest.coerceIn(0f, 1f)
+            // When the first aux letter repeats the syllable's final key (e.g. hcCK or uijmMO), the dwell
+            // was already rewarded as repeatEvidence in signCost(); only credit any excess without double-counting.
+            if (echoesAux) {
+                val repeatBonus = max(parameters.repeatEvidence(trace, points[k], normalDwell[k], profile), 0f)
+                bonus = max(bonus - repeatBonus, 0f)
+            }
+            cost -= bonus
         }
         return cost
     }
@@ -444,6 +477,8 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         var ayy = offsetPrecision
         var index = 0
         var signs = 0f
+        var stopPenalty = 0f
+        var usedOnlyKeyMove = false
         for (k in keys - 1 downTo 0) {
             val start = key[k] * size
             val row = k * GlideTrace.MAX_POINTS
@@ -451,7 +486,10 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             var leave = size - 1
             if (k == keys - 1) {
                 point = if (canReturn(k, keys)) endArrival else size - 1
-                if (isOnlyKey(keys) && onlyKeyCost() < bendCost(0, size - 1)) signs += onlyKeyCost()
+                if (isOnlyKey(keys) && onlyKeyCost() < bendCost(0, size - 1)) {
+                    signs += onlyKeyCost()
+                    usedOnlyKeyMove = true
+                }
             } else if (k == 0) {
                 point = 0
                 leave = if (index > 0) near[start + index].toInt() else 0
@@ -465,16 +503,25 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             val circle = trace.circleAt(point)
             hasMoved[k] = leave != point || circle >= 0 && parameters.circleOdds(trace, circle) > CLEAR_CIRCLE
             val ex = trace.x[point] - trace.keyX[key[k]] - meanX[k]
-            val ey = trace.y[point] - trace.keyY[key[k]] - meanY[k]
-            sumX += wxx[k] * ex + wxy[k] * ey
-            sumY += wxy[k] * ex + wyy[k] * ey
-            axx += wxx[k]
-            axy += wxy[k]
-            ayy += wyy[k]
+            val ey = (trace.y[point] - trace.keyY[key[k]] - meanY[k]) * invYScale
+            val q = (wxx[k] * ex * ex + 2 * wxy[k] * ex * ey + wyy[k] * ey * ey) / 2
+            val inlier = if (q > MATCH_OUTLIER_COST + 20f) 0f else 1f / (1f + exp(q - MATCH_OUTLIER_COST))
+            val iwxx = inlier * wxx[k]
+            val iwxy = inlier * wxy[k]
+            val iwyy = inlier * wyy[k]
+            sumX += iwxx * ex + iwxy * ey
+            sumY += iwxy * ex + iwyy * ey
+            axx += iwxx
+            axy += iwxy
+            ayy += iwyy
             signs += signCost(k, point)
-            if (k < keys - 1 && stays[k] > 0 && stays[k + 1] > 0) signs += sharedEvidence(k + 1, point, points[k + 1])
+            if (k < keys - 1) {
+                if (!usedOnlyKeyMove) stopPenalty += parameters.matchStopCost * trace.stopsBetween(leave, points[k + 1])
+                if (stays[k] > 0 && stays[k + 1] > 0) signs += sharedEvidence(k + 1, leave, points[k + 1])
+            }
             index = if (k > 0) back[row + index].toInt() else 0
         }
+        signs += stopPenalty
         val determinant = axx * ayy - axy * axy
         val explained = (ayy * sumX * sumX - 2 * axy * sumX * sumY + axx * sumY * sumY) / determinant / 2
         val squares = max(total - signs - explained, 0f)
@@ -500,7 +547,12 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         private const val MAX_KEYS = GlideSearch.MAX_LETTERS + 2
 
         /** in key widths */
-        private const val MAX_DISTANCE = 1.5f
+        private const val MAX_DISTANCE = 1.65f
+        private const val ONLY_KEY_RADIUS = 0.85f
+
+        /** Soft outlier cap for per-key Mahalanobis quadratic cost, in nats */
+        private const val MATCH_OUTLIER_COST = 12f
+        private const val OUTLIER_FAST_THRESHOLD = 8f
 
         /** See [GlideParameters.circleOdds]: that's hardly by chance */
         private const val CLEAR_CIRCLE = 2.5f

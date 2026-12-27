@@ -5,6 +5,8 @@
 package org.fcitx.fcitx5.android.input.glide.decoder
 
 import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Finds the letters that were meant with a trace, from its shape and the language data in [model].
@@ -43,7 +45,7 @@ class GlideDecoder internal constructor(
         maxResults: Int
     ): List<GlideResult> {
         if (maxResults <= 0 || !trace.load(path, layout, thumb, profile?.pull ?: 0f)) return emptyList()
-        anchors.load(trace, profile)
+        anchors.load(trace, profile, thumb)
         search.run(anchors, context, profile)
         // a syllable that was started before the trace is not a word that can be found there
         if (context.pendingInitial == '\u0000') recentWords?.takeIf { it.size > 0 }?.let(::addRecentWords)
@@ -67,12 +69,19 @@ class GlideDecoder internal constructor(
             val before = search.resultLanguage[i] / parameters.languageWeight
             var cost = before
             for (word in words) {
-                // with auxiliary letters it's not in the model, its cost is somewhere in the sum
-                val node = model.find(word)
-                val wordCost = if (node >= 0) model.wordCost(node) else 0f
-                cost += recent.cost(if (node >= 0) word else "", wordCost) - wordCost
+                val hasAux = word.any { it in 'A'..'Z' }
+                if (hasAux) {
+                    val baseKeys = word.takeWhile { it in 'a'..'z' }
+                    val node = model.find(baseKeys)
+                    val wordCost = if (node >= 0) model.wordCost(node) else 0f
+                    cost += recent.costWithAux(word, baseKeys, wordCost) - wordCost
+                } else {
+                    val node = model.find(word)
+                    val wordCost = if (node >= 0) model.wordCost(node) else 0f
+                    cost += recent.cost(if (node >= 0) word else "", wordCost) - wordCost
+                }
             }
-            if (words.size > 1 || model.find(words[0]) < 0) cost = recent.jointCost(search.keys(i), cost)
+            if (words.size > 1) cost = recent.jointCost(search.keys(i), cost)
             val change = (cost - before) * parameters.languageWeight
             search.resultCost[i] += change
             search.resultLanguage[i] += change
@@ -80,19 +89,37 @@ class GlideDecoder internal constructor(
     }
 
     /**
-     * Fills [costs] for the best results of the search
+     * Fills [costs] for the best results of the search, reserving slots for the top auxiliary-code candidates.
      * @return their indices, all with different keys
      */
     private fun compareWithTrace(): List<Int> {
-        val candidates = LinkedHashMap<String, Int>()
-        for (i in (0 until search.resultCount).sortedBy { search.resultCost[it] }) {
-            val keys = search.keys(i)
-            if (keys !in candidates) candidates[keys] = i
+        val sorted = (0 until search.resultCount).sortedBy { search.resultCost[it] }
+        val candidates = ArrayList<Int>(min(sorted.size, parameters.matchCount))
+        val auxReserve = min(MIN_AUX_CANDIDATES, parameters.matchCount)
+        val nonAuxLimit = parameters.matchCount - auxReserve
+        val deferred = ArrayList<Int>(auxReserve)
+        var auxCount = 0
+        for (i in sorted) {
+            val isAux = search.lettersBeforeAux(i) != 0
+            if (isAux) {
+                if (candidates.size < parameters.matchCount) {
+                    candidates += i
+                    auxCount++
+                }
+            } else if (candidates.size - auxCount < nonAuxLimit) {
+                candidates += i
+            } else if (deferred.size < auxReserve) {
+                deferred += i
+            }
+            if (candidates.size >= parameters.matchCount && auxCount >= auxReserve) break
+        }
+        for (i in deferred) {
             if (candidates.size >= parameters.matchCount) break
+            candidates += i
         }
         val matcher = if (thumb != null) thumbMatcher else matcher
         matcher.load(trace, profile)
-        return candidates.values.filter { i ->
+        return candidates.filter { i ->
             val count = search.letters(i, letters)
             val shape = matcher.cost(letters, count)
             costs[i] = shape + matcher.restCost(letters, count, search.lettersBeforeAux(i)) +
@@ -102,34 +129,125 @@ class GlideDecoder internal constructor(
     }
 
     private fun addGrammarCosts(grammar: GlideGrammar, candidates: List<Int>, previousText: String) {
-        candidates.sortedBy { costs[it] }.forEachIndexed { rank, i ->
-            costs[i] += grammarCost(grammar.takeIf { rank < MAX_GRAMMAR_RESULTS }, previousText, search.words(i))
+        val ranked = candidates.sortedBy { costs[it] }
+        val grammarCount = min(ranked.size, MAX_GRAMMAR_RESULTS)
+        val allWords = Array(grammarCount) { search.words(ranked[it]) }
+        val allWordKeys = Array(grammarCount) { search.wordKeys(ranked[it]) }
+
+        // Pass 1: score first word of top candidates against previousText while prepared context is cached
+        if (previousText.isNotEmpty() && grammarCount > 0) {
+            grammar.prepareContext(previousText)
+            for (rank in 0 until grammarCount) {
+                val i = ranked[rank]
+                costs[i] += scoreWordPrepared(
+                    grammar, allWords[rank][0], allWordKeys[rank][0], search.resultWordAux[i]
+                )
+            }
+        }
+
+        // Pass 2: score standalone single-word phrases, subsequent words in multi-word candidates, and EOS
+        for (rank in 0 until grammarCount) {
+            val i = ranked[rank]
+            val words = allWords[rank]
+            val wordKeys = allWordKeys[rank]
+            val hasWordAux = search.resultWordAux[i]
+            if (previousText.isEmpty() && words.size == 1) {
+                val word = words[0]
+                val isSyntheticWordAux = hasWordAux && word.length > 1 && wordKeys[0].any { it in 'A'..'Z' }
+                if (word.length in 2..5 && !isSyntheticWordAux) {
+                    val ew = grammar.exactWeight(word)
+                    if (ew > 0f) {
+                        costs[i] += min(scoreGrammarMatch(ew, word.codePointCount(0, word.length), true), 0f)
+                    }
+                }
+            }
+            var textBefore = (previousText + words[0]).takeLast(2 * GlideGrammar.MAX_CHARACTERS)
+            for (w in 1 until words.size) {
+                if (textBefore.isNotEmpty()) {
+                    grammar.prepareContext(textBefore)
+                    costs[i] += scoreWordPrepared(grammar, words[w], wordKeys[w], hasWordAux)
+                }
+                textBefore = (textBefore + words[w]).takeLast(2 * GlideGrammar.MAX_CHARACTERS)
+            }
+            val totalChars = words.sumOf { it.codePointCount(0, it.length) }
+            if (totalChars >= 2) {
+                val eosWeight = grammar.endWeight(words.last())
+                if (eosWeight > 0f) {
+                    costs[i] -= min(max(eosWeight - EOS_NEUTRAL, 0f) * EOS_SLOPE, MAX_EOS_BONUS)
+                }
+            }
+        }
+
+        // Unscored tail candidates receive missing grammar cost for each boundary
+        for (rank in grammarCount until ranked.size) {
+            val i = ranked[rank]
+            val words = search.words(i)
+            val wordKeys = search.wordKeys(i)
+            val hasWordAux = search.resultWordAux[i]
+            var textBefore = previousText
+            var cost = 0f
+            for (w in words.indices) {
+                if (textBefore.isNotEmpty()) {
+                    val isSyntheticWordAux = hasWordAux && words[w].length > 1 && wordKeys[w].any { it in 'A'..'Z' }
+                    if (!isSyntheticWordAux) cost += parameters.grammarMissingCost
+                }
+                textBefore = (textBefore + words[w]).takeLast(2 * GlideGrammar.MAX_CHARACTERS)
+            }
+            costs[i] += cost
         }
     }
 
-    /**
-     * Cost of the words because of the text before each of them, in nats
-     * @param grammar null if it should not be asked, then all combinations count as unknown
-     */
-    private fun grammarCost(grammar: GlideGrammar?, previousText: String, words: List<String>): Float {
-        var cost = 0f
-        var textBefore = previousText
-        for (word in words) {
-            if (textBefore.isNotEmpty()) {
-                val weight = grammar?.weight(textBefore, word) ?: 0f
-                cost += if (weight > 0f) {
-                    (parameters.grammarNeutral - weight) * parameters.grammarSlope
-                } else {
-                    parameters.grammarMissingCost
+    private fun scoreWordPrepared(
+        grammar: GlideGrammar, word: String, wordKey: String, hasWordAux: Boolean
+    ): Float {
+        // Synthetic multi-syllable word+aux text (e.g. "时件") should never be penalized for missing in .gram
+        if (hasWordAux && word.length > 1 && wordKey.any { it in 'A'..'Z' }) {
+            return min(scorePrepared(grammar, word), 0f)
+        }
+        // Single-syllable word without aux: evaluate top-K homophones with prior cost weighting
+        if (wordKey.length == 2 && wordKey[0] in 'a'..'z' && wordKey[1] in 'a'..'z') {
+            var best = scorePrepared(grammar, word)
+            val syl = model.syllable(wordKey[0] - 'a', wordKey[1] - 'a')
+            if (syl >= 0) {
+                val homophones = model.topHomophones(syl)
+                val priorCosts = model.topHomophoneCosts(syl)
+                for (h in homophones.indices) {
+                    val ch = homophones[h]
+                    if (word.length == 1 && word[0] == ch) continue
+                    val score = priorCosts[h] * HOMOPHONE_PRIOR_WEIGHT + scorePrepared(grammar, ch.toString())
+                    if (score < best) best = score
                 }
             }
-            textBefore = (textBefore + word).takeLast(2 * GlideGrammar.MAX_CHARACTERS)
+            return best
         }
-        return cost
+        return scorePrepared(grammar, word)
+    }
+
+    private fun scorePrepared(grammar: GlideGrammar, word: String): Float {
+        val weight = grammar.queryPrepared(word)
+        return scoreGrammarMatch(weight, grammar.lastLength, grammar.lastFullMatch)
+    }
+
+    private fun scoreGrammarMatch(weight: Float, length: Int, fullMatch: Boolean): Float {
+        if (weight <= 0f) return parameters.grammarMissingCost
+        val neutral = when {
+            length <= 2 -> parameters.grammarNeutral2
+            length == 3 -> parameters.grammarNeutral3
+            length == 4 -> parameters.grammarNeutral4
+            else -> parameters.grammarNeutral5
+        }
+        val raw = (neutral - weight) * parameters.grammarSlope
+        val adjusted = if (fullMatch) raw else raw * 0.5f + parameters.grammarMissingCost * 0.5f
+        return min(adjusted, parameters.grammarMissingCost)
     }
 
     companion object {
         /** The grammar is only asked about the best results: it is a big file that may not be in memory */
-        private const val MAX_GRAMMAR_RESULTS = 16
+        private const val MAX_GRAMMAR_RESULTS = 24
+        private const val MIN_AUX_CANDIDATES = 6
+        private const val HOMOPHONE_PRIOR_WEIGHT = 0.12f
+        private const val EOS_NEUTRAL = 10.0f
+        private const val EOS_SLOPE = 0.08f
+        private const val MAX_EOS_BONUS = 0.45f
     }
 }

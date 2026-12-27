@@ -433,11 +433,34 @@ abstract class BaseKeyboard(
     private fun trackGlideDown(event: MotionEvent, pointerIndex: Int, target: TouchTarget?) {
         val listener = activeGlideListener ?: return
         val layout = letterLayout ?: return
-        glideTracker.beforeDown()?.let { listener.onGlideEnd(it, layout) }
+        val wasGliding = glideTracker.glide != null
+        glideTracker.beforeDown()?.let { path ->
+            if (!wasGliding) {
+                touchTargets.keys.toList().forEach { pid ->
+                    if (glideTracker.state(pid) == GlideTracker.State.Finished) {
+                        releaseTouchTarget(pid)
+                    }
+                }
+                val last = path.size - 1
+                listener.onGlideStart(
+                    GlidePoints().apply { add(path.x[last], path.y[last], event.eventTime) },
+                    layout
+                )
+            }
+            listener.onGlideEnd(path, layout)
+        }
         if (target == null || target.view !in letterKeys) return
         target.forwardMoves = false
+        val view = target.view
+        val width = target.hitRect.width().toFloat()
+        // match `createLetterLayout`: exclude invisible `expandKeypressArea` margins on edge keys
         val key = target.hitRect.run {
-            GlideTracker.Key(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+            GlideTracker.Key(
+                left + width * view.layoutMarginLeft,
+                top.toFloat(),
+                left + width * (1f - view.layoutMarginRight),
+                bottom.toFloat()
+            )
         }
         glideTracker.down(
             event.getPointerId(pointerIndex), key, layout.keyWidth,
@@ -449,7 +472,6 @@ abstract class BaseKeyboard(
         val listener = activeGlideListener ?: return
         val layout = letterLayout ?: return
         val pid = event.getPointerId(pointerIndex)
-        val wasGliding = glideTracker.state(pid) == GlideTracker.State.Glide
         fun track(x: Float, y: Float, time: Long) {
             if (glideTracker.move(pid, x, y, time)) {
                 releaseTouchTarget(pid)
@@ -466,7 +488,7 @@ abstract class BaseKeyboard(
             )
         }
         track(event.getX(pointerIndex), event.getY(pointerIndex), event.eventTime)
-        if (wasGliding) {
+        if (glideTracker.state(pid) == GlideTracker.State.Glide) {
             glideTracker.glide?.let { listener.onGlideUpdate(it) }
         } else if (glideTracker.hasMoved(pid)) {
             touchTargets[pid]?.let { if (!it.forwardMoves) it.view.cancelPendingLongPress() }

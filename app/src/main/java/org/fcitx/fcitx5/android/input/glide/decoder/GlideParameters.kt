@@ -50,7 +50,7 @@ internal class GlideParameters {
 
     /** Hypotheses per letter, and how much worse than the best one they may be */
     @JvmField var beamSize = 400
-    @JvmField var beamWidth = 14f
+    @JvmField var beamWidth = 14.5f
 
     // Costs of what people type, also used for the final result
 
@@ -71,24 +71,30 @@ internal class GlideParameters {
     @JvmField var syllableWeight = 0.3f
 
     /** Auxiliary letters after a word with one syllable, and after a longer one */
-    @JvmField var auxAfterSyllableCost = 3.2f
-    @JvmField var auxAfterWordCost = 5f
+    @JvmField var auxAfterSyllableCost = 2.4f
+    @JvmField var auxAfterWordCost = 3.8f
 
     /** The same when there is another word before or after it: who chooses characters that way glides single words */
     @JvmField var auxInPhraseCost = 2f
 
     /** Only the first auxiliary letter, or both */
-    @JvmField var auxOneLetterCost = 0.7f
-    @JvmField var auxTwoLettersCost = 0.56f
+    @JvmField var auxOneLetterCost = 0.55f
+    @JvmField var auxTwoLettersCost = 0.0f
+
+    /** Discount for 2-letter auxiliary codes that cannot form a valid syllable */
+    @JvmField var auxNonSyllableDiscount = 0.55f
 
     /**
      * What a rest of the finger on the last key before auxiliary letters is worth, and the time in ms from which on
      * it counts at all or completely. Real people rest without such an intention, too: longer than the first time at
      * 3 to 12 % of the keys in the middle of a trace, longer than the second one at about 1 %.
      */
-    @JvmField var auxRestWeight = 3f
+    @JvmField var auxRestWeight = 3.8f
+    @JvmField var searchAuxRestWeight = 2.6f
     @JvmField var auxRestTime = 200f
     @JvmField var auxLongRestTime = 400f
+    @JvmField var auxRepeatedEndRestTime = 320f
+    @JvmField var auxRepeatedEndLongRestTime = 520f
 
     /** Completing the syllable that was started before the trace, or leaving it alone */
     @JvmField var completePendingCost = 0.4f
@@ -148,8 +154,8 @@ internal class GlideParameters {
      * Some people (see [GlideProfile.restRate]) stay longer on a key they mean twice. How much more likely it is then
      * is the time at the key, relative to [normalDwell], to the power of [dwellWeight], up to [maxDwellOdds] (ln)
      */
-    @JvmField var dwellWeight = 3.4f
-    @JvmField var maxDwellOdds = 3.5f
+    @JvmField var dwellWeight = 3.8f
+    @JvmField var maxDwellOdds = 4.2f
 
     /**
      * Others draw a small circle there or go somewhere and back ([GlideProfile.moveRate]). How much more likely that
@@ -175,7 +181,7 @@ internal class GlideParameters {
      * deviation) the finger comes to the point where it left
      */
     @JvmField var circleCost = 0.6f
-    @JvmField var excursionCost = 0.4f
+    @JvmField var excursionCost = 0.28f
     @JvmField var returnSigma = 0.3f
 
     /** The same if the finger never went farther than that from the only key of the trace */
@@ -187,13 +193,13 @@ internal class GlideParameters {
     @JvmField var maxExcursionDwell = 1.2f
 
     /** An auxiliary letter doesn't need a circle or the like to hit the key of the letter before it */
-    @JvmField var auxMoveCost = 3.4f
+    @JvmField var auxMoveCost = 2.0f
 
     /** Time at a key that is not repeated (ln, relative to the pace of the trace): where the finger turns back,
      *  and how much it differs at the start, at the end and on a straight line */
     @JvmField var normalDwell = 0.92f
     @JvmField var normalDwellStart = -0.85f
-    @JvmField var normalDwellEnd = -0.25f
+    @JvmField var normalDwellEnd = -0.62f
     @JvmField var normalDwellStraight = -0.22f
 
     /** Weight of the language costs against those of the trace */
@@ -203,11 +209,14 @@ internal class GlideParameters {
     @JvmField var temperature = 0.97f
 
     /**
-     * `-ln (P(word | text before it) / P(word))` as a function of the weight in the grammar model, fitted to film
-     * subtitles: weight that says nothing, slope, and the cost of a combination that is not in the grammar model
+     * `-ln (P(word | text before it) / P(word))` as a function of the weight in the grammar model, normalized by
+     * matched n-gram length (2, 3, 4, 5+ chars), slope, and the cost of a combination that is not in the grammar model
      */
-    @JvmField var grammarNeutral = 15.2f
-    @JvmField var grammarSlope = 0.19f
+    @JvmField var grammarNeutral2 = 10.4f
+    @JvmField var grammarNeutral3 = 13.8f
+    @JvmField var grammarNeutral4 = 16.4f
+    @JvmField var grammarNeutral5 = 20.0f
+    @JvmField var grammarSlope = 0.32f
     @JvmField var grammarMissingCost = 0.78f
 
     /** How much more likely somebody draws this circle of the trace on a repeated key than elsewhere (ln) */

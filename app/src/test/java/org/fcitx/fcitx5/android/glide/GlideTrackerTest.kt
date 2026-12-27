@@ -13,6 +13,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 class GlideTrackerTest {
     private val tracker = GlideTracker()
@@ -260,5 +263,91 @@ class GlideTrackerTest {
         val step = path.x[1] - path.x[0]
         for (i in 1 until path.size - 1) assertEquals(step, path.x[i] - path.x[i - 1])
         assertTrue(path.x[path.size - 1] - path.x[path.size - 2] in 1f..step)
+    }
+
+    /** draws a circle around ([cx], [cy]) with [radius], starting at angle 0 */
+    private fun circle(
+        id: Int,
+        keyIndex: Int,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        start: Long,
+        steps: Int = 16
+    ): Boolean {
+        val key = GlideTracker.Key(keyIndex * 100f, 0f, keyIndex * 100f + 100f, 150f)
+        tracker.down(id, key, 100f, cx + radius, cy, start)
+        var started = false
+        for (i in 1..steps) {
+            val angle = 2.0 * PI * i / steps
+            val x = cx + (radius * cos(angle)).toFloat()
+            val y = cy + (radius * sin(angle)).toFloat()
+            if (tracker.move(id, x, y, start + i * 10L)) {
+                assertFalse("started twice", started)
+                started = true
+            }
+        }
+        return started
+    }
+
+    @Test
+    fun singleKeyCircleSmallRadius() {
+        // radius 0.25 widths stays completely inside key [200..300] x [0..150]
+        assertTrue(circle(0, 2, 250f, 75f, 25f, 0L))
+        assertEquals(State.Glide, tracker.state(0))
+        assertNotNull(tracker.up(0, 275f, 75f, 170L))
+    }
+
+    @Test
+    fun singleKeyCircleMediumRadiusAfterTap() {
+        down(0, 2, 0L)
+        assertNull(tracker.up(0, 250f, 75f, 50L))
+        // radius 0.32 widths right after a tap still starts a circle glide
+        assertTrue(circle(0, 2, 250f, 75f, 32f, 120L))
+        assertEquals(State.Glide, tracker.state(0))
+        assertNotNull(tracker.up(0, 282f, 75f, 290L))
+    }
+
+    @Test
+    fun highArcLengthJitteryTapIsStillTap() {
+        down(0, 2, 0L)
+        // large cumulative arc length (~4.8 key widths) from tiny +-0.08 width jitter
+        for (i in 1..30) {
+            val x = if (i % 2 == 0) 242f else 258f
+            assertFalse(tracker.move(0, x, 75f, i * 10L))
+        }
+        assertFalse(tracker.hasMoved(0))
+        assertNull(tracker.up(0, 250f, 75f, 310L))
+    }
+
+    @Test
+    fun fastAdjacentTwoKeyGlides() {
+        // 65ms, 0.85 key widths: undecided mid-motion, recognized as glide on lift
+        down(0, 2, 0L)
+        assertFalse(move(0, 250f, 75f, 335f, 75f, 0L, 60L))
+        assertNotNull(tracker.up(0, 335f, 75f, 65L))
+
+        // 85ms, 0.85 key widths right after the previous glide
+        down(0, 2, 200L)
+        assertFalse(move(0, 250f, 75f, 335f, 75f, 200L, 280L))
+        assertNotNull(tracker.up(0, 335f, 75f, 285L))
+    }
+
+    @Test
+    fun fastRolloverFinishesShortGlide() {
+        down(0, 2, 0L)
+        // pointer 0 has already traveled 0.9 key widths onto the next key, still undecided
+        assertFalse(move(0, 250f, 75f, 340f, 75f, 0L, 60L))
+        assertEquals(State.Undecided, tracker.state(0))
+        // pointer 1 touches down before pointer 0 lifts: pointer 0 finishes as a glide
+        val path = tracker.beforeDown()
+        assertNotNull(path)
+        assertEquals(340f, path!!.x[path.size - 1])
+        assertEquals(State.Finished, tracker.state(0))
+        down(1, 7, 65L)
+        assertNull(tracker.up(0, 345f, 75f, 75L))
+        // pointer 1 is not penalized as afterTap and can perform a fast short glide
+        assertFalse(move(1, 750f, 75f, 835f, 75f, 65L, 125L))
+        assertNotNull(tracker.up(1, 835f, 75f, 135L))
     }
 }

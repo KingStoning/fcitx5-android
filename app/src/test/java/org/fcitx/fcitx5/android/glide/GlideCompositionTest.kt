@@ -96,4 +96,22 @@ class GlideCompositionTest {
         assertEquals("ni", GlideComposition.lastSyllable('\u0000', result("niR")))
         assertEquals("ni", GlideComposition.lastSyllable('n', result("iRX")))
     }
+
+    @Test
+    fun auxAndNonLowercaseLetters() {
+        composition.onLetter("", 'n', "1")
+        composition.onLetter("1", 'i', "2")
+        // uppercase aux after complete syllable keeps pendingInitial clear and preserves previousSyllable
+        composition.onLetter("2", 'R', "3")
+        assertContext("3", null, "ni")
+        // slash separator marks boundary unknown and never becomes pendingInitial
+        composition.onLetter("3", '/', "4")
+        assertContext("4", null, "")
+        composition.onLetter("4", 'r', "5")
+        assertContext("5", null, "")
+        // uppercase aux after a lone pending initial does not form a bogus syllable
+        composition.onLetter("", 'n', "6")
+        composition.onLetter("6", 'R', "7")
+        assertContext("7", null, "")
+    }
 }

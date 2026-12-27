@@ -84,4 +84,26 @@ class GlideRecentWordsTest {
         recent.observe("rt", true, 1f)
         assertTrue(decoder.decode(between, layout, GlideContext(pendingInitial = 'n')).isNotEmpty())
     }
+
+    @Test
+    fun costWithAuxPrefersExactAndBlendsBaseWord() {
+        repeat(5) { recent.observe("er", true, 1f) }
+        repeat(5) { recent.observe("rtAB", true, 1f) }
+
+        val unseen = recent.cost("", 5f)
+        // Neither exact nor base observed -> matches baseline normalization offset
+        assertEquals(unseen, recent.costWithAux("woCD", "wo", 5f), 1e-6f)
+        assertEquals(unseen, recent.costWithAux("woCD", "", 5f), 1e-6f)
+
+        // Base word observed -> mild boost compared to unseen, weaker than exact observation
+        val blended = recent.costWithAux("erGH", "er", 5f)
+        val exactBase = recent.cost("er", 5f)
+        assertTrue(blended < unseen)
+        assertTrue(blended > exactBase)
+
+        // Exact aux observed -> uses exact weight directly
+        val exactAux = recent.cost("rtAB", 5f)
+        assertEquals(exactAux, recent.costWithAux("rtAB", "rt", 5f), 1e-6f)
+        assertTrue(exactAux < blended)
+    }
 }

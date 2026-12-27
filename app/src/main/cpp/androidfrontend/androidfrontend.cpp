@@ -79,14 +79,28 @@ public:
     }
 
     /**
-     * Identifies text and cursor of current composition, empty if there isn't one
+     * Identifies text, cursor, and top candidate of current composition, empty if there isn't one
      */
     [[nodiscard]] std::string compositionSignature() const {
         if (!isComposing()) return {};
         const InputPanel &ip = inputPanel();
+        std::string firstCandidate;
+        if (const auto &list = ip.candidateList()) {
+            if (const auto &bulk = list->toBulk()) {
+                if (bulk->totalSize() != 0) {
+                    try {
+                        firstCandidate = bulk->candidateFromAll(0).text().toString();
+                    } catch (const std::invalid_argument &) {
+                    }
+                }
+            } else if (list->size() > 0) {
+                firstCandidate = list->candidate(0).text().toString();
+            }
+        }
         const auto content = stringutils::concat(
                 ip.clientPreedit().toString(), "\n", ip.clientPreedit().cursor(), "\n",
-                ip.preedit().toString(), "\n", ip.preedit().cursor()
+                ip.preedit().toString(), "\n", ip.preedit().cursor(), "\n",
+                firstCandidate
         );
         // hash it, because some characters won't survive the round trip via JNI's modified UTF-8
         return std::to_string(std::hash<std::string>{}(content));
@@ -479,7 +493,10 @@ std::optional<std::string> AndroidFrontend::replaceComposition(
         for (size_t i = 0; i < keys.size(); i++) {
             const bool accepted = type(keys[i]);
             auto next = ic->composedText();
-            if (!accepted || (ic->isComposing() && next == composed)) {
+            // Uppercase aux filter keys may be accepted by Rime without changing the visible
+            // preedit text (e.g. when a Lua preedit filter strips aux letters).
+            const bool isAuxKey = keys[i].sym() >= FcitxKey_A && keys[i].sym() <= FcitxKey_Z;
+            if (!accepted || (!isAuxKey && ic->isComposing() && next == composed)) {
                 // it's not ready, or composition is too long: take back those that did arrive
                 complete = false;
                 eraseUpTo(i);

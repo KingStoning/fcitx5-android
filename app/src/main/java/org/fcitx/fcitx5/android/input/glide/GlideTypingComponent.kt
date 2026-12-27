@@ -101,6 +101,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
 
     @Volatile
     private var schemeAux = GlideAux.Direct
+    private var schemeResolved = false
     private val aux get() = if (recognizeAux) schemeAux else GlideAux.Off
 
     /**
@@ -170,7 +171,12 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         setupJob?.cancel()
         setupJob = service.lifecycleScope.launch {
             val setup = withContext(Dispatchers.IO) { schemeReader.read(schema) }
-            schemeAux = (setup.scheme as? RimeScheme.Flypy)?.aux ?: GlideAux.Direct
+            schemeAux = when (val s = setup.scheme) {
+                is RimeScheme.Flypy -> s.aux
+                RimeScheme.Other -> GlideAux.Off
+                RimeScheme.Unknown -> GlideAux.Direct
+            }
+            schemeResolved = setup.scheme !is RimeScheme.Unknown
             // the same one again if nothing has changed
             engine = GlideEngineHolder.get(service.applicationContext, setup.grammar)
         }
@@ -186,8 +192,12 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     }
 
     override fun onImeUpdate(ime: InputMethodEntry) {
-        if (this.ime == ime) return
+        if (this.ime == ime) {
+            if (!schemeResolved) updateAvailability()
+            return
+        }
         this.ime = ime
+        schemeResolved = false
         invalidateResults()
         updateAvailability()
     }
@@ -247,7 +257,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         gliding = true
         this.layout = layout
         invalidateResults()
-        lastPreviewTime = SystemClock.uptimeMillis()
+        lastPreviewTime = 0L
         fingerX = points.lastX
         fingerY = points.lastY
         if (showTrail) {
@@ -315,9 +325,14 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         val landscape =
             context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val container = container
-        if (!rightThumb || landscape || container == null) return GlideGrip(landscape)
+        val isOneHanded = oneHanded.isActive
+        if ((!rightThumb && !isOneHanded) || landscape || container == null) return GlideGrip(landscape)
         // nobody moves the keyboard to the left for the right thumb
-        return GlideGrip.ofThumb(container, leftHand = oneHanded.isActive && oneHanded.isLeft)
+        return GlideGrip.ofThumb(
+            container,
+            leftHand = isOneHanded && oneHanded.isLeft,
+            oneHanded = isOneHanded
+        )
     }
 
     private suspend fun GlideDecoder.decode(
@@ -372,16 +387,32 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             val results = engine.decode(
                 path, layout, glideContext, grip, GlideAlternatives.RESULTS
             )
-            val best = results.firstOrNull() ?: return@postFcitxJob
-            val after = replaceComposition(before, 0, best.keys) ?: return@postFcitxJob
+            var best = results.firstOrNull() ?: return@postFcitxJob
+            var after = replaceComposition(before, 0, best.keys)
+            if (after == null && best.keys.any { it in 'A'..'Z' }) {
+                val fallback = results.firstOrNull { r -> r.keys.none { it in 'A'..'Z' } }
+                if (fallback != null) {
+                    after = replaceComposition(before, 0, fallback.keys)
+                    if (after != null) best = fallback
+                }
+            }
+            if (after == null) return@postFcitxJob
             composition.onGlide(before, best, after)
             observer.onGlide(
-                GlideObservation(path, layout, grip, best.keys, confirmed = false, best.probability),
+                GlideObservation(
+                    path, layout, grip, best.keys, confirmed = false, best.probability,
+                    auxEnabled = glideContext.aux != GlideAux.Off
+                ),
                 after
             )
             onCompositionUpdate(after)
+            val ordered = if (best === results[0]) {
+                results
+            } else {
+                listOf(best) + results.filter { it !== best && it !== results[0] }
+            }
             offerAlternatives(
-                action, best, GlideAlternatives.choose(results, GlideAlternativesUi.MAX_COUNT)
+                action, best, GlideAlternatives.choose(ordered, GlideAlternativesUi.MAX_COUNT)
             )
         }
     }
@@ -396,13 +427,25 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         latestContext = composition.context(signature, aux, previousText(signature))
     }
 
+    private fun textBeforeCursor(): String = service.currentInputConnection
+        ?.getTextBeforeCursor(MAX_PREVIOUS_TEXT, 0)
+        ?.toString()
+        .orEmpty()
+        .takeLastWhile { !it.isWhitespace() && !it.isISOControl() }
+        .takeLast(MAX_PREVIOUS_TEXT)
+
     /** what Rime currently makes of the composition, or the text before it */
     private suspend fun FcitxAPI.previousText(signature: String): String {
-        if (signature.isEmpty()) return committedText
-        val text = getCandidates(0, 1).firstOrNull()?.text.orEmpty()
+        if (signature.isEmpty()) return committedText.ifEmpty { textBeforeCursor() }
+        val ctx = composition.context(signature, aux)
         // there's no telling what the pending letter will be
-        val pending = composition.context(signature, aux).pendingInitial != '\u0000'
-        return text.dropLast(if (pending) 1 else 0).takeLast(MAX_PREVIOUS_TEXT)
+        val pending = ctx.pendingInitial != '\u0000'
+        if (pending && ctx.previousSyllable.isEmpty()) {
+            return committedText.ifEmpty { textBeforeCursor() }
+        }
+        val text = getCandidates(0, 1).firstOrNull()?.text.orEmpty()
+        val base = if (pending && text.length > 1) text.dropLast(1) else text
+        return base.takeLast(MAX_PREVIOUS_TEXT)
     }
 
     /**
@@ -416,7 +459,10 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         val undo = undoable == actionCount
         invalidateResults()
         // whatever is committed because of this key will be appended later
-        if (action !is KeyAction.FcitxKeyAction || !action.act.isLetter()) committedText = ""
+        val isCommitKey = action is KeyAction.SymAction && action.sym.sym in COMMIT_KEYS
+        if (!isCommitKey && (action !is KeyAction.FcitxKeyAction || !action.act.isLetter())) {
+            committedText = ""
+        }
         if (!isGlideAvailable()) return false
         when (action) {
             is KeyAction.SymAction -> {

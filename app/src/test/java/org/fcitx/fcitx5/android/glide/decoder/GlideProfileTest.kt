@@ -253,4 +253,14 @@ class GlideProfileTest {
         )
         for (each in damaged) Assert.assertEquals(each, empty, GlideProfile.decode(each).encode())
     }
+
+    @Test
+    fun auxDisabledDoesNotUpdateAuxRate() {
+        val profile = GlideProfile()
+        repeat(100) {
+            profile.observe(draw("ni", 0f, Random(1)), TestFinger.layout, "ni", false, 1f, auxEnabled = false)
+        }
+        Assert.assertEquals(100, profile.count)
+        Assert.assertEquals(0f, profile.auxCost, 0f)
+    }
 }

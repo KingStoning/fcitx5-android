@@ -19,7 +19,8 @@ class GlideObservation(
     val grip: GlideGrip,
     val keys: String,
     val confirmed: Boolean,
-    val probability: Float
+    val probability: Float,
+    val auxEnabled: Boolean = true
 )
 
 /**
@@ -42,7 +43,7 @@ class GlideObserver(private val onAccept: (GlideObservation) -> Unit) {
     /** user has picked another result for the same trace */
     fun onReplace(keys: String, probability: Float, signature: String) {
         pending = pending?.run {
-            GlideObservation(path, layout, grip, keys, confirmed = true, probability)
+            GlideObservation(path, layout, grip, keys, confirmed = true, probability, auxEnabled)
         }
         this.signature = signature
     }
