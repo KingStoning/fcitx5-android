@@ -83,6 +83,10 @@ class VoiceInputComponent : UniqueViewComponent<VoiceInputComponent, View>(),
 
     override val view: View get() = ui.root
 
+    /** @param width of the keyboard in one-handed mode, null otherwise */
+    fun setOneHandedPadding(left: Int, right: Int, width: Int?) =
+        ui.setOneHandedPadding(left, right, width)
+
     private var isPassword = false
 
     private var sessionJob: Job? = null

@@ -11,7 +11,9 @@ import android.text.TextUtils
 import android.view.View
 import android.widget.ImageView
 import androidx.annotation.StringRes
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.updateLayoutParams
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.theme.Theme
 import splitties.dimensions.dp
@@ -32,6 +34,7 @@ import splitties.views.dsl.core.textView
 import splitties.views.dsl.core.wrapContent
 import splitties.views.gravityCenter
 import splitties.views.imageDrawable
+import kotlin.math.ceil
 
 /**
  * Covers the keyboard during voice input, so other keys cannot be pressed by accident
@@ -105,7 +108,7 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
             above(indicator, dp(8))
             centerHorizontally(dp(16))
         })
-        add(indicator, lParams(dp(56), dp(56)) {
+        add(indicator, lParams(dp(INDICATOR_SIZE), dp(INDICATOR_SIZE)) {
             topOfParent()
             bottomOfParent()
             centerHorizontally()
@@ -125,6 +128,40 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
             startToStart = cancelButton.id
             endToEnd = cancelButton.id
         })
+    }
+
+    /** width that is available for the content, if it's less than that of the screen */
+    private var narrowWidth: Int? = null
+
+    private var buttonMargin = ctx.dp(BUTTON_MARGIN)
+
+    /** Still covers the whole width, but the content keeps to the keyboard in one-handed mode */
+    fun setOneHandedPadding(left: Int, right: Int, width: Int?) {
+        root.setPadding(left, 0, right, 0)
+        narrowWidth = width
+        // keep button and indicator apart, both are scaled at times
+        buttonMargin = if (width == null) ctx.dp(BUTTON_MARGIN) else {
+            (width / 2 - ctx.dp(BUTTON_SIZE + 7 + INDICATOR_SIZE * 3 / 4))
+                .coerceIn(ctx.dp(4), ctx.dp(BUTTON_MARGIN))
+        }
+        cancelButton.updateLayoutParams<ConstraintLayout.LayoutParams> {
+            marginStart = buttonMargin
+        }
+        placeHint()
+    }
+
+    /** as close to the centre as possible, without touching the label of the button */
+    private fun placeHint() {
+        val start = buttonMargin + ctx.dp(BUTTON_SIZE + 8)
+        val width = narrowWidth
+        val end = if (width == null) start else {
+            val textWidth = ceil(hint.paint.measureText(hint.text.toString())).toInt() + 1
+            (width - start - textWidth).coerceIn(ctx.dp(8), start)
+        }
+        hint.updateLayoutParams<ConstraintLayout.LayoutParams> {
+            marginStart = start
+            marginEnd = end
+        }
     }
 
     private val location = IntArray(2)
@@ -155,6 +192,7 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
         root.visibility = View.VISIBLE
         root.contentDescription = ctx.getString(hintRes)
         hint.setText(hintRes)
+        placeHint()
         indicatorBackground.setColor(
             if (active) theme.accentKeyBackgroundColor
             else ColorUtils.setAlphaComponent(theme.accentKeyBackgroundColor, 0x80)
@@ -203,6 +241,7 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
         const val BUTTON_SIZE = 56
         const val BUTTON_MARGIN = 28
         const val BUTTON_SLOP = 16
+        const val INDICATOR_SIZE = 56
 
         /** the same in all themes, because it means that something is discarded */
         const val CANCEL_COLOR = 0xffe53935.toInt()

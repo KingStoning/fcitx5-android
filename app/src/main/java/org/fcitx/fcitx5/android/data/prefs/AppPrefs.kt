@@ -38,6 +38,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val pid = int("pid", 0)
         val editorInfoInspector = bool("editor_info_inspector", false)
         val needNotifications = bool("need_notifications", true)
+        val oneHandedMode = bool("one_handed_mode", false)
+        val oneHandedLeft = bool("one_handed_left", false)
     }
 
     inner class Advanced : ManagedPreferenceCategory(R.string.advanced, sharedPreferences) {
@@ -246,6 +248,15 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             keyboardBottomPadding = primary
             keyboardBottomPaddingLandscape = secondary
         }
+
+        val oneHandedWidth = int(
+            R.string.one_handed_width,
+            "one_handed_width",
+            80,
+            60,
+            90,
+            "%"
+        )
 
         val horizontalCandidateStyle = enumList(
             R.string.horizontal_candidate_style,
@@ -462,6 +473,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             listOf(
                 internal.verboseLog,
                 internal.editorInfoInspector,
+                internal.oneHandedMode,
+                internal.oneHandedLeft,
                 advanced.ignoreSystemCursor,
                 advanced.disableAnimation,
                 advanced.vivoKeypressWorkaround

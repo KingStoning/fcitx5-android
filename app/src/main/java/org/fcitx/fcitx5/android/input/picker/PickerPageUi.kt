@@ -248,21 +248,11 @@ class PickerPageUi(
     }
 
     private fun onItemLongClick(view: KeyView, popup: KeyDef.Popup.Keyboard) {
-        if (!popupOnKeyPress) {
-            // in case "popup on keypress" is disabled, popup keyboard need to know
-            // the actual bounds on press. see [^1] as well
-            view.updateBounds()
-        }
         onPopupAction(PopupAction.ShowKeyboardAction(view.id, popup, view.bounds))
     }
 
     private fun onPopupShow(view: KeyView, item: String) {
         if (!popupOnKeyPress) return
-        // [^1]: bounds is first calculated in KeyView's onLayout(), it
-        // not in screen viewport at the time of layout.
-        // e.g. it's inside the next page of ViewPager
-        // so update bounds when it's pressed
-        view.updateBounds()
         onPopupAction(PopupAction.PreviewAction(view.id, item, view.bounds))
         return
     }

@@ -8,6 +8,7 @@ import android.os.Build
 import android.view.View
 import android.widget.PopupMenu
 import android.widget.Toast
+import androidx.annotation.Keep
 import androidx.core.text.buildSpannedString
 import androidx.core.text.color
 import androidx.lifecycle.lifecycleScope
@@ -18,6 +19,7 @@ import org.fcitx.fcitx5.android.core.SubtypeManager
 import org.fcitx.fcitx5.android.daemon.FcitxConnection
 import org.fcitx.fcitx5.android.daemon.launchOnReady
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
 import org.fcitx.fcitx5.android.data.theme.ThemeManager
 import org.fcitx.fcitx5.android.input.FcitxInputMethodService
 import org.fcitx.fcitx5.android.input.bar.ui.ToolButton
@@ -26,8 +28,11 @@ import org.fcitx.fcitx5.android.input.dependency.fcitx
 import org.fcitx.fcitx5.android.input.dependency.inputMethodService
 import org.fcitx.fcitx5.android.input.dependency.theme
 import org.fcitx.fcitx5.android.input.editorinfo.EditorInfoWindow
+import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.onehanded.OneHandedComponent
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.InputMethod
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.Keyboard
+import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.OneHanded
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.ReloadConfig
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.ThemeList
 import org.fcitx.fcitx5.android.input.wm.InputWindow
@@ -52,6 +57,7 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
     private val fcitx: FcitxConnection by manager.fcitx()
     private val theme by manager.theme()
     private val windowManager: InputWindowManager by manager.must()
+    private val oneHanded: OneHandedComponent by manager.must()
 
     private val editorInfoInspector by AppPrefs.getInstance().internal.editorInfoInspector
 
@@ -78,6 +84,24 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
                 Keyboard
             )
         )
+    }
+
+    private val oneHandedEntries
+        get() = if (!oneHanded.isAvailable) emptyArray() else arrayOf(
+            StatusAreaEntry.Android(
+                context.getString(R.string.one_handed_mode),
+                R.drawable.ic_one_handed_24,
+                OneHanded,
+                oneHanded.isActive
+            )
+        )
+
+    private val oneHandedPref = AppPrefs.getInstance().internal.oneHandedMode
+
+    /** it can also be left with the button beside the keyboard */
+    @Keep
+    private val oneHandedChangeListener = ManagedPreference.OnChangeListener<Boolean> { _, _ ->
+        onStatusAreaUpdate(fcitx.runImmediately { statusAreaActionsCached })
     }
 
     private fun activateAction(action: Action) {
@@ -152,6 +176,10 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
                         }
                         Keyboard -> AppUtil.launchMainToKeyboard(context)
                         ThemeList -> AppUtil.launchMainToThemeList(context)
+                        OneHanded -> {
+                            oneHanded.toggle()
+                            windowManager.attachWindow(KeyboardWindow)
+                        }
                     }
                 }
             }
@@ -175,6 +203,7 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
     override fun onStatusAreaUpdate(actions: Array<Action>) {
         adapter.entries = arrayOf(
             *staticEntries,
+            *oneHandedEntries,
             *Array(actions.size) { StatusAreaEntry.fromAction(actions[it]) }
         )
     }
@@ -207,6 +236,7 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
     override fun onCreateBarExtension() = barExtension
 
     override fun onAttached() {
+        oneHandedPref.registerOnChangeListener(oneHandedChangeListener)
         fcitx.launchOnReady {
             val data = it.statusArea()
             service.lifecycleScope.launch {
@@ -216,6 +246,7 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
     }
 
     override fun onDetached() {
+        oneHandedPref.unregisterOnChangeListener(oneHandedChangeListener)
         popupMenu?.dismiss()
         popupMenu = null
     }

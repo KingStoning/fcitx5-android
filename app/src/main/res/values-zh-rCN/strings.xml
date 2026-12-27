@@ -159,6 +159,10 @@
     <string name="landscape">横屏</string>
     <string name="keyboard_bottom_padding">键盘底部边距</string>
     <string name="keyboard_side_padding">键盘两侧边距</string>
+    <string name="one_handed_mode">单手模式</string>
+    <string name="one_handed_width">单手模式键盘宽度</string>
+    <string name="one_handed_switch_side">将键盘移到另一侧</string>
+    <string name="one_handed_leave">退出单手模式</string>
     <string name="clipboard_suggestion">显示剪贴板提示</string>
     <string name="disable_addon_warn_title">禁用附加组件</string>
     <string name="disable_addon_warn_name">禁用%1$s将同时：</string>
