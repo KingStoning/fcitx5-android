@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.core.CapabilityFlags
+import org.fcitx.fcitx5.android.data.InputFeedbacks
 import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.voice.VoiceCredentialStore
 import org.fcitx.fcitx5.android.data.voice.VoiceException
@@ -47,11 +48,11 @@ import org.fcitx.fcitx5.android.input.voice.VoiceInputPolicy.Decision
 import org.fcitx.fcitx5.android.utils.AppUtil
 import org.fcitx.fcitx5.android.utils.toast
 import org.mechdancer.dependency.manager.must
-import splitties.dimensions.dp
 import timber.log.Timber
 
 /**
- * Press and hold space key to talk, release to finish, swipe up to cancel.
+ * Press and hold space key to talk, release to finish. Release on the cancel button, or tap it, to
+ * cancel. Nothing else that a finger does by accident cancels.
  *
  * Microphone is only used while the key is being held.
  */
@@ -75,10 +76,8 @@ class VoiceInputComponent : UniqueViewComponent<VoiceInputComponent, View>(),
 
     private val ui by lazy {
         VoiceInputUi(context, theme).apply {
-            root.setOnClickListener {
-                // tap to dismiss while waiting for result
-                if (recorder == null) cancel()
-            }
+            // another finger may tap it while recording, too
+            cancelButton.setOnClickListener { cancel() }
         }
     }
 
@@ -91,6 +90,7 @@ class VoiceInputComponent : UniqueViewComponent<VoiceInputComponent, View>(),
     /** not null only when recording */
     private var recorder: VoiceRecorder? = null
 
+    /** finger that holds the space key is on the cancel button */
     private var willCancel = false
 
     val holdListener = object : HoldListener {
@@ -128,18 +128,23 @@ class VoiceInputComponent : UniqueViewComponent<VoiceInputComponent, View>(),
             }
         }
 
-        override fun onHoldMove(x: Float, y: Float) {
-            if (recorder == null) return
-            // relative to top of the space key
-            val cancel = y < -context.dp(CANCEL_DISTANCE_DP)
+        override fun onHoldMove(view: View, x: Float, y: Float) {
+            // still possible after max duration was exceeded
+            if (sessionJob == null) return
+            val cancel = ui.isOnCancelButton(view, x, y)
             if (cancel == willCancel) return
             willCancel = cancel
-            ui.showRecording(willCancel)
+            InputFeedbacks.hapticFeedback(view, longPress = true)
+            if (recorder != null) ui.showRecording(willCancel) else ui.showRecognizing(willCancel)
         }
 
         override fun onHoldEnd(cancelled: Boolean) {
-            if (recorder == null) return
-            if (cancelled || willCancel) cancel() else finish()
+            when {
+                willCancel -> cancel()
+                recorder == null -> {}
+                cancelled -> cancel()
+                else -> finish()
+            }
         }
     }
 
@@ -195,7 +200,9 @@ class VoiceInputComponent : UniqueViewComponent<VoiceInputComponent, View>(),
                 ui.root.post { if (this@VoiceInputComponent.recorder != null) ui.setLevel(level) }
             }
             // released, or max duration exceeded
-            if (this@VoiceInputComponent.recorder === recorder) finish()
+            if (this@VoiceInputComponent.recorder === recorder) {
+                if (willCancel) cancel() else finish()
+            }
             duration
         }
         val mode = voicePrefs.mode.getValue()
@@ -234,7 +241,7 @@ class VoiceInputComponent : UniqueViewComponent<VoiceInputComponent, View>(),
     private fun finish() {
         recorder?.stop()
         recorder = null
-        ui.showRecognizing()
+        ui.showRecognizing(willCancel)
     }
 
     private fun reset() {
@@ -258,9 +265,5 @@ class VoiceInputComponent : UniqueViewComponent<VoiceInputComponent, View>(),
         // result must not go to another editor
         cancel()
         isPassword = VoiceInputPolicy.isPassword(info.inputType)
-    }
-
-    companion object {
-        private const val CANCEL_DISTANCE_DP = 40
     }
 }

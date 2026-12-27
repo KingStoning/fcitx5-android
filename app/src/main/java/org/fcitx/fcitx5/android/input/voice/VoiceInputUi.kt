@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.input.voice
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.View
@@ -22,6 +23,7 @@ import splitties.views.dsl.constraintlayout.centerHorizontally
 import splitties.views.dsl.constraintlayout.constraintLayout
 import splitties.views.dsl.constraintlayout.lParams
 import splitties.views.dsl.constraintlayout.matchConstraints
+import splitties.views.dsl.constraintlayout.startOfParent
 import splitties.views.dsl.constraintlayout.topOfParent
 import splitties.views.dsl.core.Ui
 import splitties.views.dsl.core.add
@@ -47,6 +49,33 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
         imageDrawable = ctx.drawable(R.drawable.ic_baseline_keyboard_voice_24)?.mutate()?.apply {
             setTint(theme.accentKeyTextColor)
         }
+    }
+
+    private val cancelBackground = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+    }
+
+    private val cancelIcon = ctx.drawable(R.drawable.ic_baseline_close_24)?.mutate()
+
+    /**
+     * Far from the way of a finger that drifts up from the space key
+     */
+    val cancelButton = imageView {
+        id = View.generateViewId()
+        background = cancelBackground
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        imageDrawable = cancelIcon
+        contentDescription = ctx.getString(android.R.string.cancel)
+        // it's not a key
+        isSoundEffectsEnabled = false
+    }
+
+    private val cancelLabel = textView {
+        gravity = gravityCenter
+        textSize = 14f
+        setText(android.R.string.cancel)
+        setTextColor(ColorUtils.setAlphaComponent(theme.popupTextColor, 0xb0))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     private val result = textView {
@@ -83,11 +112,46 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
         })
         add(hint, lParams(matchConstraints, wrapContent) {
             below(indicator, dp(12))
-            centerHorizontally(dp(16))
+            // leaves room for the label of the button
+            centerHorizontally(dp(BUTTON_MARGIN + BUTTON_SIZE + 8))
+        })
+        add(cancelButton, lParams(dp(BUTTON_SIZE), dp(BUTTON_SIZE)) {
+            topOfParent()
+            bottomOfParent()
+            startOfParent(dp(BUTTON_MARGIN))
+        })
+        add(cancelLabel, lParams(wrapContent, wrapContent) {
+            below(cancelButton, dp(12))
+            startToStart = cancelButton.id
+            endToEnd = cancelButton.id
         })
     }
 
-    private fun show(@StringRes hintRes: Int, active: Boolean) {
+    private val location = IntArray(2)
+
+    /** @param x relative to [view], which is in the same window */
+    fun isOnCancelButton(view: View, x: Float, y: Float): Boolean {
+        view.getLocationInWindow(location)
+        val windowX = x + location[0]
+        val windowY = y + location[1]
+        // not that of the button, it may be scaled
+        root.getLocationInWindow(location)
+        val left = location[0] + cancelButton.left
+        val top = location[1] + cancelButton.top
+        // fingers cover the button, it doesn't have to be hit exactly
+        val slop = ctx.dp(BUTTON_SLOP)
+        return windowX >= left - slop && windowX <= left + cancelButton.width + slop &&
+                windowY >= top - slop && windowY <= top + cancelButton.height + slop
+    }
+
+    private fun showCancelButton(active: Boolean) {
+        cancelBackground.setColor(if (active) CANCEL_COLOR else theme.altKeyBackgroundColor)
+        cancelIcon?.setTint(if (active) Color.WHITE else theme.altKeyTextColor)
+        val scale = if (active) 1.25f else 1f
+        cancelButton.animate().scaleX(scale).scaleY(scale).setDuration(80L).start()
+    }
+
+    private fun show(@StringRes hintRes: Int, active: Boolean, willCancel: Boolean) {
         root.visibility = View.VISIBLE
         root.contentDescription = ctx.getString(hintRes)
         hint.setText(hintRes)
@@ -95,16 +159,22 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
             if (active) theme.accentKeyBackgroundColor
             else ColorUtils.setAlphaComponent(theme.accentKeyBackgroundColor, 0x80)
         )
+        showCancelButton(willCancel)
     }
 
     fun showRecording(willCancel: Boolean) = show(
         if (willCancel) R.string.voice_release_to_cancel else R.string.voice_release_to_finish,
-        active = !willCancel
+        active = !willCancel,
+        willCancel
     )
 
-    fun showRecognizing() {
+    fun showRecognizing(willCancel: Boolean) {
         setLevel(0f)
-        show(R.string.voice_recognizing, active = false)
+        show(
+            if (willCancel) R.string.voice_release_to_cancel else R.string.voice_recognizing,
+            active = false,
+            willCancel
+        )
     }
 
     fun setText(text: String) {
@@ -120,8 +190,21 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
         indicator.animate().cancel()
         indicator.scaleX = 1f
         indicator.scaleY = 1f
+        cancelButton.animate().cancel()
+        cancelButton.scaleX = 1f
+        cancelButton.scaleY = 1f
         root.visibility = View.GONE
         // do not keep recognized text in memory
         result.text = ""
+    }
+
+    private companion object {
+        // dp
+        const val BUTTON_SIZE = 56
+        const val BUTTON_MARGIN = 28
+        const val BUTTON_SLOP = 16
+
+        /** the same in all themes, because it means that something is discarded */
+        const val CANCEL_COLOR = 0xffe53935.toInt()
     }
 }

@@ -65,7 +65,9 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
      */
     interface HoldListener {
         fun onHoldStart(): HoldResult
-        fun onHoldMove(x: Float, y: Float)
+
+        /** @param x relative to [view], the one that is being held */
+        fun onHoldMove(view: View, x: Float, y: Float)
 
         /** always called exactly once after [HoldResult.Started] */
         fun onHoldEnd(cancelled: Boolean)
@@ -271,7 +273,7 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
                 if (!isEnabled) return false
                 drawableHotspotChanged(x, y)
                 if (holding) {
-                    holdListener?.onHoldMove(x, y)
+                    holdListener?.onHoldMove(this, x, y)
                     return true
                 }
                 if (!touchMovedOutside && !pointInView(x, y)) {

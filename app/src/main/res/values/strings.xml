@@ -346,10 +346,10 @@
     <string name="voice_mic_denied">Not granted, tap to request</string>
     <string name="voice_credentials">Volcengine credentials</string>
     <string name="voice_privacy">Privacy</string>
-    <string name="voice_privacy_message">• Microphone is only used while the space key is being held. Audio is sent to openspeech.bytedance.com over TLS as you speak, and is never written to storage.\n• Only audio and recognition options are sent. No typed text, clipboard, dictionary, device identifier or name of the current app.\n• Swipe up to cancel stops sending immediately, but what you have already said was sent.\n• Not available in password fields.\n• Credentials are encrypted with Android Keystore, and excluded from user data export and system backup.\n• How the audio is processed or retained on the server is up to the terms of Volcengine, which this app cannot control.</string>
-    <string name="voice_release_to_finish">Release to finish, swipe up to cancel</string>
+    <string name="voice_privacy_message">• Microphone is only used while the space key is being held. Audio is sent to openspeech.bytedance.com over TLS as you speak, and is never written to storage.\n• Only audio and recognition options are sent. No typed text, clipboard, dictionary, device identifier or name of the current app.\n• Canceling stops sending immediately, but what you have already said was sent.\n• Not available in password fields.\n• Credentials are encrypted with Android Keystore, and excluded from user data export and system backup.\n• How the audio is processed or retained on the server is up to the terms of Volcengine, which this app cannot control.</string>
+    <string name="voice_release_to_finish">Release to finish, slide to the button to cancel</string>
     <string name="voice_release_to_cancel">Release to cancel</string>
-    <string name="voice_recognizing">Recognizing… Tap to cancel</string>
+    <string name="voice_recognizing">Recognizing…</string>
     <string name="voice_no_speech">No speech was recognized</string>
     <string name="voice_disabled_in_password">Voice input is disabled in password fields</string>
     <string name="voice_not_configured">Please set up credentials for voice input</string>
