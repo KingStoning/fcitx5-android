@@ -1,0 +1,11 @@
+{
+    "uniqueId": "fxsjy/jieba",
+    "artifactVersion": "0.42.1",
+    "description": "Word frequencies used for the vocabulary of glide typing. Copyright (c) 2013 Sun Junyi",
+    "name": "fxsjy/jieba",
+    "website": "https://github.com/fxsjy/jieba",
+    "tag": "native",
+    "licenses": [
+        "MIT"
+    ]
+}

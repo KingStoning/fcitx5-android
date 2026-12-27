@@ -27,6 +27,9 @@ typedef std::function<void(const int, const std::string &)> SwitchInputMethodCal
 FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, keyEvent,
                              void(const fcitx::Key &, bool isRelease, const int timestamp))
 
+FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, replaceComposition,
+                             std::optional<std::string>(const std::optional<std::string> &, int erase, const std::vector<fcitx::Key> &))
+
 FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, selectCandidate,
                              bool(int idx))
 

@@ -16,6 +16,7 @@ import android.view.inputmethod.InlineSuggestionsResponse
 import android.widget.ImageView
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.view.updateLayoutParams
 import org.fcitx.fcitx5.android.core.CapabilityFlags
 import org.fcitx.fcitx5.android.core.FcitxEvent
@@ -31,15 +32,18 @@ import org.fcitx.fcitx5.android.input.broadcast.PreeditEmptyStateComponent
 import org.fcitx.fcitx5.android.input.broadcast.PunctuationComponent
 import org.fcitx.fcitx5.android.input.broadcast.ReturnKeyDrawableComponent
 import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateComponent
+import org.fcitx.fcitx5.android.input.glide.GlideTypingComponent
 import org.fcitx.fcitx5.android.input.keyboard.CommonKeyActionListener
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.DisplayMetrics
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase.RealSize
 import org.fcitx.fcitx5.android.input.keyboard.KeyboardWindow
+import org.fcitx.fcitx5.android.input.onehanded.OneHandedComponent
 import org.fcitx.fcitx5.android.input.picker.emojiPicker
 import org.fcitx.fcitx5.android.input.picker.emoticonPicker
 import org.fcitx.fcitx5.android.input.picker.symbolPicker
 import org.fcitx.fcitx5.android.input.popup.PopupComponent
 import org.fcitx.fcitx5.android.input.preedit.PreeditComponent
+import org.fcitx.fcitx5.android.input.voice.VoiceInputComponent
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
 import org.fcitx.fcitx5.android.utils.unset
 import org.fcitx.fcitx5.android.utils.windowManager
@@ -56,6 +60,7 @@ import splitties.views.dsl.constraintlayout.constraintLayout
 import splitties.views.dsl.constraintlayout.endOfParent
 import splitties.views.dsl.constraintlayout.endToStartOf
 import splitties.views.dsl.constraintlayout.lParams
+import splitties.views.dsl.constraintlayout.matchConstraints
 import splitties.views.dsl.constraintlayout.startOfParent
 import splitties.views.dsl.constraintlayout.startToEndOf
 import splitties.views.dsl.constraintlayout.topOfParent
@@ -110,6 +115,9 @@ class InputView(
     private val symbolPicker = symbolPicker()
     private val emojiPicker = emojiPicker()
     private val emoticonPicker = emoticonPicker()
+    private val voiceInput = VoiceInputComponent()
+    private val glideTyping = GlideTypingComponent()
+    private val oneHanded = OneHandedComponent()
 
     private fun setupScope() {
         scope += this@InputView.wrapToUniqueComponent()
@@ -127,6 +135,9 @@ class InputView(
         scope += windowManager
         scope += kawaiiBar
         scope += horizontalCandidate
+        scope += voiceInput
+        scope += glideTyping
+        scope += oneHanded
         broadcaster.onScopeSetupFinished(scope)
     }
 
@@ -144,6 +155,8 @@ class InputView(
     private val advancedPrefs = AppPrefs.getInstance().advanced
     private val keyboardHeightPercentBase = advancedPrefs.keyboardHeightPercentBase
 
+    private val internalPrefs = AppPrefs.getInstance().internal
+
     private val keyboardSizePrefs = listOf(
         keyboardHeightPercent,
         keyboardHeightPercentLandscape,
@@ -152,6 +165,9 @@ class InputView(
         keyboardBottomPadding,
         keyboardBottomPaddingLandscape,
         keyboardHeightPercentBase,
+        keyboardPrefs.oneHandedWidth,
+        internalPrefs.oneHandedMode,
+        internalPrefs.oneHandedLeft,
     )
 
     private val keyboardHeightPx: Int
@@ -197,6 +213,8 @@ class InputView(
     @Keep
     private val onKeyboardSizeChangeListener = ManagedPreferenceProvider.OnChangeListener { key ->
         if (keyboardSizePrefs.any { it.key == key }) {
+            // keys are about to move away from the finger
+            glideTyping.reset()
             updateKeyboardSize()
         }
     }
@@ -251,13 +269,23 @@ class InputView(
                 below(kawaiiBar.view)
                 above(bottomPaddingSpace)
                 /**
-                 * set start and end constrain in [updateKeyboardSize]
+                 * set start and end constrain in [updateSidePadding]
                  */
             })
             add(bottomPaddingSpace, lParams {
                 startToEndOf(leftPaddingSpace)
                 endToStartOf(rightPaddingSpace)
                 bottomOfParent()
+            })
+            add(oneHanded.view, lParams(wrapContent, matchConstraints) {
+                below(kawaiiBar.view)
+                above(bottomPaddingSpace)
+                // horizontal constraints are set in [updateSidePadding]
+            })
+            add(voiceInput.view, lParams {
+                below(kawaiiBar.view)
+                above(bottomPaddingSpace)
+                centerHorizontally()
             })
         }
 
@@ -278,44 +306,64 @@ class InputView(
 
         keyboardPrefs.registerOnChangeListener(onKeyboardSizeChangeListener)
         advancedPrefs.registerOnChangeListener(onKeyboardSizeChangeListener)
+        internalPrefs.registerOnChangeListener(onKeyboardSizeChangeListener)
     }
 
     private fun updateKeyboardSize() {
+        val keyboardHeight = keyboardHeightPx
         windowManager.view.updateLayoutParams {
-            height = keyboardHeightPx
+            height = keyboardHeight
         }
         bottomPaddingSpace.updateLayoutParams {
             height = keyboardBottomPaddingPx
         }
+        updateSidePadding()
+        oneHanded.update(keyboardHeight)
+    }
+
+    private fun updateSidePadding() {
         val sidePadding = keyboardSidePaddingPx
-        if (sidePadding == 0) {
-            // hide side padding space views when unnecessary
-            leftPaddingSpace.visibility = GONE
-            rightPaddingSpace.visibility = GONE
-            windowManager.view.updateLayoutParams<LayoutParams> {
+        val active = oneHanded.isActive
+        // one-handed mode replaces the padding on both sides
+        val left = if (!active) sidePadding else if (oneHanded.isLeft) 0 else oneHanded.stripWidth
+        val right = if (!active) sidePadding else if (oneHanded.isLeft) oneHanded.stripWidth else 0
+        val rtl = resources.configuration.layoutDirection == LAYOUT_DIRECTION_RTL
+        val start = if (rtl) right else left
+        val end = if (rtl) left else right
+        // hide side padding space views when unnecessary
+        leftPaddingSpace.visibility = if (start == 0) GONE else VISIBLE
+        rightPaddingSpace.visibility = if (end == 0) GONE else VISIBLE
+        leftPaddingSpace.updateLayoutParams {
+            width = start
+        }
+        rightPaddingSpace.updateLayoutParams {
+            width = end
+        }
+        windowManager.view.updateLayoutParams<LayoutParams> {
+            if (start == 0) {
                 startToEnd = unset
-                endToStart = unset
                 startOfParent()
-                endOfParent()
-            }
-        } else {
-            leftPaddingSpace.visibility = VISIBLE
-            rightPaddingSpace.visibility = VISIBLE
-            leftPaddingSpace.updateLayoutParams {
-                width = sidePadding
-            }
-            rightPaddingSpace.updateLayoutParams {
-                width = sidePadding
-            }
-            windowManager.view.updateLayoutParams<LayoutParams> {
+            } else {
                 startToStart = unset
-                endToEnd = unset
                 startToEndOf(leftPaddingSpace)
+            }
+            if (end == 0) {
+                endToStart = unset
+                endOfParent()
+            } else {
+                endToEnd = unset
                 endToStartOf(rightPaddingSpace)
             }
         }
-        preedit.ui.root.setPadding(sidePadding, 0, sidePadding, 0)
-        kawaiiBar.view.setPadding(sidePadding, 0, sidePadding, 0)
+        preedit.ui.root.setPadding(left, 0, right, 0)
+        kawaiiBar.view.setPadding(left, 0, right, 0)
+        if (active) voiceInput.setOneHandedPadding(left, right, oneHanded.keyboardWidth)
+        else voiceInput.setOneHandedPadding(0, 0, null)
+        if (active) oneHanded.view.updateLayoutParams<LayoutParams> {
+            width = oneHanded.stripWidth
+            leftToLeft = if (oneHanded.isLeft) unset else ConstraintLayout.LayoutParams.PARENT_ID
+            rightToRight = if (oneHanded.isLeft) ConstraintLayout.LayoutParams.PARENT_ID else unset
+        }
     }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
@@ -336,6 +384,14 @@ class InputView(
         }
     }
 
+    /**
+     * called when [InputView] is about to hide
+     */
+    fun finishInput() {
+        voiceInput.cancel()
+        glideTyping.reset()
+    }
+
     override fun onStartHandleFcitxEvent() {
         val inputPanelData = fcitx.runImmediately { inputPanelCached }
         val inputMethodEntry = fcitx.runImmediately { inputMethodEntryCached }
@@ -353,6 +409,9 @@ class InputView(
         when (it) {
             is FcitxEvent.CandidateListEvent -> {
                 broadcaster.onCandidateUpdate(it.data)
+            }
+            is FcitxEvent.CommitStringEvent -> {
+                glideTyping.onCommitText(it.data.text)
             }
             is FcitxEvent.ClientPreeditEvent -> {
                 preeditEmptyState.updatePreeditEmptyState(clientPreedit = it.data)
@@ -383,7 +442,10 @@ class InputView(
     }
 
     override fun onDetachedFromWindow() {
+        voiceInput.cancel()
+        glideTyping.release()
         advancedPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
+        internalPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         keyboardPrefs.unregisterOnChangeListener(onKeyboardSizeChangeListener)
         // clear DynamicScope, implies that InputView should not be attached again after detached.
         scope.clear()

@@ -115,6 +115,10 @@ public:
         p_frontend->call<fcitx::IAndroidFrontend::keyEvent>(key, up, timestamp);
     }
 
+    std::optional<std::string> replaceComposition(const std::optional<std::string> &expected, int erase, const std::vector<fcitx::Key> &keys) {
+        return p_frontend->call<fcitx::IAndroidFrontend::replaceComposition>(expected, erase, keys);
+    }
+
     bool select(int idx) {
         return p_frontend->call<fcitx::IAndroidFrontend::selectCandidate>(idx);
     }
@@ -791,6 +795,36 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_sendKeySymToFcitx(JNIEnv *env, jclass c
                    fcitx::KeyStates(static_cast<uint32_t>(state)),
                    code + /* evdev offset */ 8};
     Fcitx::Instance().sendKey(key, up, timestamp);
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_org_fcitx_fcitx5_android_core_Fcitx_replaceFcitxComposition(JNIEnv *env, jclass clazz, jstring expected, jint erase, jstring keys, jintArray codes, jint state) {
+    RETURN_VALUE_IF_NOT_RUNNING(nullptr)
+    std::optional<std::string> expected_;
+    if (expected) {
+        expected_ = CString(env, expected);
+    }
+    const std::string keys_ = CString(env, keys);
+    // keys must be ASCII, otherwise its size won't match
+    if (static_cast<jsize>(keys_.size()) != env->GetArrayLength(codes)) {
+        FCITX_WARN() << "Keys and codes length mismatch!";
+        return nullptr;
+    }
+    std::vector<jint> codes_(keys_.size());
+    env->GetIntArrayRegion(codes, 0, static_cast<jsize>(codes_.size()), codes_.data());
+    std::vector<fcitx::Key> parsedKeys;
+    parsedKeys.reserve(keys_.size());
+    for (size_t i = 0; i < keys_.size(); i++) {
+        // same as typing them with Shift
+        const bool upper = keys_[i] >= 'A' && keys_[i] <= 'Z';
+        const auto states = fcitx::KeyStates(static_cast<uint32_t>(state));
+        parsedKeys.emplace_back(fcitx::Key::keySymFromString(std::string(1, keys_[i])),
+                                upper ? states | fcitx::KeyState::Shift : states,
+                                codes_[i] + /* evdev offset */ 8);
+    }
+    const auto signature = Fcitx::Instance().replaceComposition(expected_, erase, parsedKeys);
+    return signature ? env->NewStringUTF(signature->c_str()) : nullptr;
 }
 
 extern "C"

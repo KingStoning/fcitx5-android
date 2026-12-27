@@ -12,6 +12,8 @@ import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.data.InputFeedbacks.InputFeedbackMode
+import org.fcitx.fcitx5.android.data.voice.VoiceRecognitionMode
+import org.fcitx.fcitx5.android.data.voice.VoiceSentenceModel
 import org.fcitx.fcitx5.android.input.candidates.expanded.ExpandedCandidateStyle
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesMode
 import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesOrientation
@@ -36,6 +38,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val pid = int("pid", 0)
         val editorInfoInspector = bool("editor_info_inspector", false)
         val needNotifications = bool("need_notifications", true)
+        val oneHandedMode = bool("one_handed_mode", false)
+        val oneHandedLeft = bool("one_handed_left", false)
     }
 
     inner class Advanced : ManagedPreferenceCategory(R.string.advanced, sharedPreferences) {
@@ -245,6 +249,15 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             keyboardBottomPaddingLandscape = secondary
         }
 
+        val oneHandedWidth = int(
+            R.string.one_handed_width,
+            "one_handed_width",
+            80,
+            60,
+            90,
+            "%"
+        )
+
         val horizontalCandidateStyle = enumList(
             R.string.horizontal_candidate_style,
             "horizontal_candidate_style",
@@ -275,6 +288,61 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             expandedCandidateGridSpanCountLandscape = secondary
         }
 
+    }
+
+    inner class Voice : ManagedPreferenceCategory(R.string.voice_input, sharedPreferences) {
+        val mode = enumList(
+            R.string.voice_mode,
+            "voice_mode",
+            VoiceRecognitionMode.Sentence
+        )
+        val sentenceModel = enumList(
+            R.string.voice_model,
+            "voice_sentence_model",
+            VoiceSentenceModel.V2
+        ) { mode.getValue() == VoiceRecognitionMode.Sentence }
+        val removeDisfluency = switch(
+            R.string.voice_remove_disfluency,
+            "voice_remove_disfluency",
+            false
+        ) { mode.getValue() == VoiceRecognitionMode.Sentence }
+    }
+
+    inner class Glide : ManagedPreferenceCategory(R.string.glide_typing, sharedPreferences) {
+        val enabled = switch(
+            R.string.glide_enable,
+            "glide_enable",
+            false,
+            R.string.glide_enable_summary
+        )
+        val showTrail = switch(
+            R.string.glide_show_trail,
+            "glide_show_trail",
+            true
+        ) { enabled.getValue() }
+        val showPreview = switch(
+            R.string.glide_show_preview,
+            "glide_show_preview",
+            true
+        ) { enabled.getValue() }
+        val recognizeAux = switch(
+            R.string.glide_recognize_aux,
+            "glide_recognize_aux",
+            true,
+            R.string.glide_recognize_aux_summary
+        ) { enabled.getValue() }
+        val rightThumb = switch(
+            R.string.glide_right_thumb,
+            "glide_right_thumb",
+            true,
+            R.string.glide_right_thumb_summary
+        ) { enabled.getValue() }
+        val adaptToUser = switch(
+            R.string.glide_adapt,
+            "glide_adapt",
+            true,
+            R.string.glide_adapt_summary
+        ) { enabled.getValue() }
     }
 
     inner class Candidates :
@@ -387,6 +455,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
 
     val internal = Internal().register()
     val keyboard = Keyboard().register()
+    val voice = Voice().register()
+    val glide = Glide().register()
     val candidates = Candidates().register()
     val clipboard = Clipboard().register()
     val symbols = Symbols().register()
@@ -409,6 +479,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             listOf(
                 internal.verboseLog,
                 internal.editorInfoInspector,
+                internal.oneHandedMode,
+                internal.oneHandedLeft,
                 advanced.ignoreSystemCursor,
                 advanced.disableAnimation,
                 advanced.vivoKeypressWorkaround

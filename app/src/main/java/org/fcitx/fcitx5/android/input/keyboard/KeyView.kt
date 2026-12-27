@@ -78,11 +78,13 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
 
     private val cachedLocation = intArrayOf(0, 0)
     private val cachedBounds = Rect()
-    private var boundsValid = false
+
+    /**
+     * Never cached, because there's no [onLayout] when only a parent has been moved, e.g. to
+     * another page of ViewPager, or to the other side of the screen
+     */
     val bounds: Rect
-        get() = cachedBounds.also {
-            if (!boundsValid) updateBounds()
-        }
+        get() = cachedBounds.also { updateBounds() }
 
     /**
      * KeyView content left margin, in percentage of parent width
@@ -183,14 +185,12 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
         appearanceView.alpha = if (enabled) 1f else styledFloat(android.R.attr.disabledAlpha)
     }
 
-    fun updateBounds() {
+    private fun updateBounds() {
         val (x, y) = cachedLocation.also { appearanceView.getLocationInWindow(it) }
         cachedBounds.set(x, y, x + appearanceView.width, y + appearanceView.height)
-        boundsValid = true
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        boundsValid = false
         if (layoutMarginLeft != 0f || layoutMarginRight != 0f) {
             val w = right - left
             val h = bottom - top

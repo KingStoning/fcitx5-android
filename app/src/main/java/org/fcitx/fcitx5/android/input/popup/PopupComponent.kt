@@ -19,6 +19,7 @@ import org.fcitx.fcitx5.android.input.dependency.inputMethodService
 import org.fcitx.fcitx5.android.input.dependency.theme
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction
 import org.fcitx.fcitx5.android.input.keyboard.KeyDef
+import org.fcitx.fcitx5.android.input.onehanded.OneHandedComponent
 import org.mechdancer.dependency.Dependent
 import org.mechdancer.dependency.UniqueComponent
 import org.mechdancer.dependency.manager.ManagedHandler
@@ -37,6 +38,7 @@ class PopupComponent :
     private val context by manager.context()
     private val theme by manager.theme()
     private val punctuation: PunctuationComponent by manager.must()
+    private val oneHanded: OneHandedComponent by manager.must()
 
     private val showingEntryUi = HashMap<Int, PopupEntryUi>()
     private val dismissJobs = HashMap<Int, Job>()
@@ -80,6 +82,16 @@ class PopupComponent :
         }
     }
 
+    /**
+     * Keys are narrower than their popups in one-handed mode, so those of the keys at the edge of
+     * the screen have to be moved to be completely visible
+     */
+    private fun edgeOffset(bounds: Rect): Int {
+        if (!oneHanded.isActive) return 0
+        val left = (bounds.left + bounds.right - popupWidth) / 2
+        return left.coerceIn(rootBounds.left, rootBounds.right - popupWidth) - left
+    }
+
     private fun showPopup(viewId: Int, content: String, bounds: Rect) {
         showingEntryUi[viewId]?.apply {
             dismissJobs[viewId]?.also {
@@ -97,7 +109,7 @@ class PopupComponent :
         popup.root.layoutParams = FrameLayout.LayoutParams(popupWidth, popupHeight).apply {
             // align popup bottom with key border bottom [^1]
             topMargin = bounds.bottom - popupHeight - keyBottomMargin
-            leftMargin = (bounds.left + bounds.right - popupWidth) / 2
+            leftMargin = (bounds.left + bounds.right - popupWidth) / 2 + edgeOffset(bounds)
         }
         // make sure that popup.root does not have parent view before adding it under root container
         // it's wired that on some devices it would have a parent view despite it was newly created
@@ -147,7 +159,7 @@ class PopupComponent :
             keys,
             labels
         )
-        showPopupContainer(viewId, keyboardUi)
+        showPopupContainer(viewId, keyboardUi, edgeOffset(bounds))
     }
 
     private fun showMenu(viewId: Int, menu: KeyDef.Popup.Menu, bounds: Rect) {
@@ -165,10 +177,10 @@ class PopupComponent :
         showPopupContainer(viewId, menuUi)
     }
 
-    private fun showPopupContainer(viewId: Int, ui: PopupContainerUi) {
+    private fun showPopupContainer(viewId: Int, ui: PopupContainerUi, offset: Int = 0) {
         root.apply {
             add(ui.root, lParams {
-                leftMargin = ui.triggerBounds.left + ui.offsetX - rootBounds.left
+                leftMargin = ui.triggerBounds.left + ui.offsetX - rootBounds.left + offset
                 topMargin = ui.triggerBounds.top + ui.offsetY - rootBounds.top
             })
         }

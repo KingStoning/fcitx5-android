@@ -1070,6 +1070,7 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
         decorLocationUpdated = false
         inputDeviceMgr.onFinishInputView()
+        inputView?.finishInput()
         currentInputConnection?.apply {
             finishComposingText()
             monitorCursorAnchor(false)

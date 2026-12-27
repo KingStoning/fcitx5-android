@@ -103,6 +103,8 @@ class TextKeyboard(
 
     private var capsState: CapsState = CapsState.None
 
+    override val canGlide get() = capsState == CapsState.None
+
     private fun transformAlphabet(c: String): String {
         return when (capsState) {
             CapsState.None -> c.lowercase()
