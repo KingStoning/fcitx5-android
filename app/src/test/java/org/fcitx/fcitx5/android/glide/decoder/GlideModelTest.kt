@@ -17,6 +17,7 @@ class GlideModelTest {
     private val data = TestLexicon()
         .word("ni", "你", 5f).word("nihc", "你好", 8f).word("uu", "书", 6f)
         .aux("ni", "rx", '你', 1f).aux("ni", "r", '你', 2f)
+        .pair("ni", "uu", -1f).pair("ni", "ni", 1f).pair("nihc", "uu", 0.5f).otherPairs("nihc", 0.5f).end("uu", 1f, -1f)
         .toBytes()
 
     private fun assertRejected(bytes: ByteArray) {
@@ -35,6 +36,16 @@ class GlideModelTest {
         Assert.assertEquals(1 + 2 + 4, model.nodeCount)
     }
 
+    /** Files without pairs of words had zeros in the place of their numbers */
+    @Test
+    fun loadsFirstVersion() {
+        val old = TestLexicon().word("ni", "你", 5f).word("nihc", "你好", 8f).toBytes()
+        old[4] = 1
+        decodeAll(GlideModel.load(old.inputStream()))
+        old[4] = 3
+        assertRejected(old)
+    }
+
     @Test
     fun rejectsTruncatedFiles() {
         for (size in data.indices) assertRejected(data.copyOf(size))
@@ -43,7 +54,7 @@ class GlideModelTest {
     @Test
     fun rejectsBadHeader() {
         // magic number, version and all sizes: too big, negative, slightly wrong
-        for (field in 0 until 7) {
+        for (field in listOf(0, 1, 2, 3, 4, 5, 6, 8, 9, 10)) {
             for (value in intArrayOf(-1, Int.MAX_VALUE, Int.MIN_VALUE, 1 shl 21)) {
                 val bytes = data.copyOf()
                 for (i in 0 until 4) bytes[4 * field + i] = (value ushr (8 * i)).toByte()
@@ -82,7 +93,7 @@ class GlideModelTest {
     private fun decodeAll(model: GlideModel) {
         val decoder = GlideDecoder(model)
         for (keys in listOf("nihc", "nirx", "uu")) {
-            decoder.decode(TestFinger.draw(keys), TestFinger.layout, GlideContext(GlideAux.Direct))
+            decoder.decode(TestFinger.draw(keys), TestFinger.layout, GlideContext(GlideAux.Direct, previousText = "你好"))
         }
     }
 }

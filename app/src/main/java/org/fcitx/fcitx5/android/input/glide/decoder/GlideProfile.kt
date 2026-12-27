@@ -5,6 +5,7 @@
 package org.fcitx.fcitx5.android.input.glide.decoder
 
 import kotlin.math.ln
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -57,6 +58,11 @@ class GlideProfile {
     /** Share of traces that end with auxiliary letters */
     private val auxRate = Average(AUX_RATE, AUX_PRIOR, AUX_MEMORY, 1f)
 
+    /** How people show that they mean a key twice: share of the repeated keys that the finger left and came back to,
+     *  and of those where it only rested */
+    private val moves = Average(MOVE_RATE, REPEAT_PRIOR, REPEAT_MEMORY, 1f)
+    private val rests = Average(REST_RATE, REPEAT_PRIOR, REPEAT_MEMORY, 1f)
+
     private val trace by lazy { GlideTrace() }
     private val matcher by lazy { GlideMatcher(GlideParameters()) }
     private val letters by lazy { ByteArray(GlideSearch.MAX_LETTERS) }
@@ -75,6 +81,10 @@ class GlideProfile {
 
     /** Additional cost of auxiliary letters: positive for people who don't use them, negative for those who often do */
     internal val auxCost get() = (logit(AUX_RATE) - logit(auxRate.value)).coerceIn(MIN_AUX_COST, MAX_AUX_COST)
+
+    // Shares of the repeated keys, limited so that the user can always change this habit
+    internal val moveRate get() = moves.value.coerceIn(MIN_RATE, MAX_RATE)
+    internal val restRate get() = rests.value.coerceIn(MIN_RATE, MAX_RATE)
 
     /**
      * Learns from a trace whose [keys] (see [GlideResult.keys]) were accepted.
@@ -103,6 +113,11 @@ class GlideProfile {
         for (k in 0 until matcher.keyCount) {
             val letter = matcher.key(k)
             val role = matcher.role(k)
+            // a trace around a single key would never have been one if the finger had not moved
+            if (matcher.isRepeated(k) && matcher.key(0) != matcher.key(1)) {
+                moves.add(if (matcher.hasMoved(k)) 1f else 0f, weight)
+                rests.add(if (matcher.hasRested(k)) 1f else 0f, weight)
+            }
             var dx = trace.x[matcher.point(k)] - trace.keyX[letter] - trace.reach.shiftX[letter]
             var dy = trace.y[matcher.point(k)] - trace.keyY[letter] - trace.reach.shiftY[letter]
             learnPull(k, dx, dy, weight)
@@ -154,7 +169,7 @@ class GlideProfile {
     private fun averages() = listOf(*roleX, *roleY, *keyX, *keyY, variance, alongStart, alongEnd)
 
     /** Those with small numbers, which are stored more precisely */
-    private fun fineAverages() = listOf(auxRate, farPull)
+    private fun fineAverages() = listOf(auxRate, farPull, moves, rests)
 
     /**
      * A copy to start with for the thumb of the hand that holds the phone, whose habits are learned separately
@@ -213,9 +228,16 @@ class GlideProfile {
         private const val MAX_AUX_COST = 1.2f
         private const val MIN_AUX_COST = -3f
 
+        internal const val MOVE_RATE = 0.22f
+        internal const val REST_RATE = 0.2f
+        private const val REPEAT_PRIOR = 12f
+        private const val REPEAT_MEMORY = 60f
+        private const val MIN_RATE = 0.06f
+        private const val MAX_RATE = 0.45f
+
         private fun logit(p: Float) = p.coerceIn(0.001f, 0.999f).let { ln(it / (1 - it)) }
 
-        private const val VERSION = 3
+        private const val VERSION = 4
         private const val SCALE = 1000f
         private const val FINE_SCALE = 1000000f
         private const val MAX_VALUE = 5f
@@ -225,15 +247,16 @@ class GlideProfile {
             val profile = GlideProfile()
             val all = text.split(',').map { it.toIntOrNull() ?: return profile }
             if (all[0] !in 1..VERSION) return profile
-            // version 1 has neither the last two averages nor the fine ones,
-            // version 2 of the latter only the share of auxiliary letters
+            // version 1 has neither the last two averages nor the fine ones, version 2 of the latter only the share of
+            // auxiliary letters, version 3 not the habits at repeated keys
             val averages = profile.averages().dropLast(if (all[0] == 1) 2 else 0)
-            val fine = profile.fineAverages().take(arrayOf(0, 1, 2)[all[0] - 1])
+            val fine = profile.fineAverages().take(arrayOf(0, 1, 2, 4)[all[0] - 1])
             if (all.size != 2 + 2 * (averages.size + fine.size) || all[1] < 0) return profile
             val values = (averages + fine).mapIndexed { i, average ->
                 val value = all[2 + 2 * i] / (if (i < averages.size) SCALE else FINE_SCALE)
-                val lowest = if (average === profile.variance || average === profile.auxRate) 0f else -MAX_VALUE
-                val highest = if (average === profile.auxRate) 1f else MAX_VALUE
+                val isRate = i >= averages.size && average !== profile.farPull
+                val lowest = if (isRate || average === profile.variance) 0f else -MAX_VALUE
+                val highest = if (isRate) 1f else MAX_VALUE
                 if (value !in lowest..highest || all[3 + 2 * i] < 0) return profile
                 value
             }

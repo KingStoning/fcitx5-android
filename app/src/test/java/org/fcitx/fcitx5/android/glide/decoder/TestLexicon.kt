@@ -21,6 +21,9 @@ class TestLexicon {
     private val root = Node()
     private val syllables = sortedMapOf<String, MutableList<Aux>>()
     private val bigrams = HashMap<Pair<String, String>, Int>()
+    private val pairs = HashMap<String, HashMap<String, Int>>()
+    private val otherPairs = HashMap<String, Int>()
+    private val ends = HashMap<String, Pair<Int, Int>>()
 
     fun word(keys: String, text: String, cost: Float) = apply {
         var node = root
@@ -37,22 +40,52 @@ class TestLexicon {
         bigrams[previous to next] = quantize(cost)
     }
 
+    /** Both have to be words */
+    fun pair(previous: String, next: String, cost: Float) = apply {
+        pairs.getOrPut(previous) { HashMap() }[next] = quantize(cost)
+    }
+
+    /** Cost after [previous] of all words without [pair] */
+    fun otherPairs(previous: String, cost: Float) = apply {
+        pairs.getOrPut(previous) { HashMap() }
+        otherPairs[previous] = quantize(cost)
+    }
+
+    /** Cost of [word] at the end, and of anything after it */
+    fun end(word: String, cost: Float, more: Float) = apply {
+        pairs.getOrPut(word) { HashMap() }
+        ends[word] = quantize(cost) to quantize(more)
+    }
+
     private fun quantize(cost: Float) = (cost / COST_UNIT).roundToInt()
 
     fun toBytes(): ByteArray {
         val nodes = arrayListOf(root)
+        val keys = arrayListOf("")
         var next = 0
-        while (next < nodes.size) nodes += nodes[next++].children.values
+        while (next < nodes.size) {
+            for ((letter, child) in nodes[next].children) {
+                nodes += child
+                keys += keys[next] + letter
+            }
+            next++
+        }
+        val contexts = keys.filter { it in pairs }
+        val nextWords = keys.filter { key -> pairs.values.any { key in it } }
+        val lists = contexts.map { context -> nextWords.filter { it in pairs.getValue(context) } }
         val words = nodes.mapNotNull { it.word }
         val text = words.joinToString("") { it.second }
         val aux = syllables.values.flatMap { entries -> entries.sortedBy { it.code.padEnd(2, '~') } }
         val size = 64 + 5 * nodes.size + words.size + 2 * text.length + 2 * syllables.size +
-                syllables.size * syllables.size + 2 * (syllables.size + 1) + 5 * aux.size
+                syllables.size * syllables.size + 2 * (syllables.size + 1) + 5 * aux.size +
+                (if (contexts.isEmpty()) 0 else 11 * contexts.size + 4) + 4 * nextWords.size +
+                3 * lists.sumOf { it.size }
         val out = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
-        for (value in intArrayOf(0x31444C47, 1, nodes.size, words.size, text.length, syllables.size, aux.size)) {
+        for (value in intArrayOf(0x31444C47, 2, nodes.size, words.size, text.length, syllables.size, aux.size)) {
             out.putInt(value)
         }
         out.putFloat(COST_UNIT)
+        for (value in intArrayOf(contexts.size, nextWords.size, lists.sumOf { it.size })) out.putInt(value)
         out.position(64)
         nodes.forEach { node -> out.putInt(node.children.keys.sumOf { 1 shl (it - 'a') }) }
         nodes.forEach { out.put((it.word?.first ?: 255).toByte()) }
@@ -72,6 +105,16 @@ class TestLexicon {
         aux.forEach { out.put(if (it.code.length > 1) (it.code[1] - 'a').toByte() else -1) }
         aux.forEach { out.put(it.cost.toByte()) }
         aux.forEach { out.putChar(it.char) }
+        contexts.forEach { out.putInt(keys.indexOf(it)) }
+        contexts.forEach { out.put((otherPairs[it] ?: 0).toByte()) }
+        contexts.forEach { out.put((ends[it]?.first ?: 0).toByte()) }
+        contexts.forEach { out.put((ends[it]?.second ?: 0).toByte()) }
+        if (contexts.isNotEmpty()) (0..lists.size).forEach { i -> out.putInt(lists.take(i).sumOf { it.size }) }
+        nextWords.forEach { out.putInt(keys.indexOf(it)) }
+        for (list in lists) list.forEach { out.putChar(nextWords.indexOf(it).toChar()) }
+        contexts.forEachIndexed { i, context ->
+            lists[i].forEach { out.put(pairs.getValue(context).getValue(it).toByte()) }
+        }
         return out.array()
     }
 

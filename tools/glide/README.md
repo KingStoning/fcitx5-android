@@ -1,7 +1,7 @@
 # Language data of glide typing
 
 `app/src/main/res/raw/glide_flypy.bin` holds the words that glide typing can recognize: their 小鹤双拼 (flypy) letters,
-how likely they are, which syllables follow each other, and the 墨奇 auxiliary codes. The scripts need Python 3.10 or
+how likely they are, which words and syllables follow each other, and the 墨奇 auxiliary codes. The scripts need Python 3.10 or
 later and numpy. The same input gives the same bytes.
 
 ## Rebuild
@@ -12,18 +12,19 @@ later and numpy. The same input gives the same bytes.
    sha256 `055ca12f62674fafed09427f176506079bc135638a14e23e25be909131928db2`
 3. Conversations: [KdConv](https://github.com/thu-coai/KdConv) at `653db76432de09a004ba708a68f8bbd5500e6bec`,
    [CrossWOZ](https://github.com/thu-coai/CrossWOZ) at `df82c9fdff91b9b130f2d6b89110d3870ba6260e`
-4. `content/2018/zh_cn/zh_cn_full.txt` of [FrequencyWords](https://github.com/hermitdave/FrequencyWords),
+4. Dialogues of TV dramas: [CPED](https://github.com/scutcyr/CPED) at `1e4b81c28a123f22387e06664f37e5dc9322380f`
+5. `content/2018/zh_cn/zh_cn_full.txt` of [FrequencyWords](https://github.com/hermitdave/FrequencyWords),
    sha256 `0a34556e278008539273e07bda10baca9e2b9637cff2ff3ca9cd93782571abbd`
-5. Build and test (takes two minutes):
+6. Build and test (takes three minutes):
 
 ```
 python3 build_model.py rime-wanxiang-moqi-fuzhu.zip jieba-0.42.1.tar.gz ../../app/src/main/res/raw/glide_flypy.bin \
-    --dialogues KdConv/data CrossWOZ/data/crosswoz --subtitles zh_cn_full.txt
+    --dialogues KdConv/data CrossWOZ/data/crosswoz --drama CPED/data/CPED --subtitles zh_cn_full.txt
 python3 test_model.py
 ```
 
-`python3 glide_model.py <file> nihc ni: 'wo>jt'` looks up a word, the auxiliary codes of a syllable and a bigram,
-`--dump` lists all words. `write_model()` in the same file writes a model of any vocabulary with the letters a-z.
+`python3 glide_model.py <file> nihc ni: 'wo>jt' ni+ii gf+` looks up a word, the auxiliary codes of a syllable, what a
+syllable or word costs after another one, and a word as the last one and before others. `--dump` lists all words. `write_model()` in the same file writes a model of any vocabulary with the letters a-z.
 
 ## How the data is made
 
@@ -33,12 +34,18 @@ python3 test_model.py
 - The cost of a code is -ln P of all its homophones together. P is the weight in the dictionary blended with the word
   counts of jieba (35 % for 1 and 2 characters, 20 % for 3 and 4), because some weights in the dictionary are lowered
   to steer the order of candidates in Rime. The share of each word length is fixed.
-- Conversations make up for both being closer to written language. 60, 40, 10 and 10 % of P for words of 1 to 4
-  characters come from film subtitles (FrequencyWords), about 15 % from KdConv and CrossWOZ: how often a dictionary
-  entry is found between two word boundaries. That counts 不知道 or 怎么样, too, which are glided at once but are no
-  words for a segmenter.
+- Conversations make up for both being closer to written language. 45 % of P for words of 1 character and 30 % for
+  words of 2 to 4 come from CPED, 22, 35, 10 and 10 % from film subtitles (FrequencyWords), about 5 % from KdConv and
+  CrossWOZ: how often a dictionary entry is found between two word boundaries. That counts 不知道 or 怎么样, too, which
+  are glided at once but are no words for a segmenter.
 - 700000 codes are kept: those that save most compared with composing them from two shorter words.
-- Bigram: word boundaries inside of the 3 and 4 character entries of the dictionary, smoothed, normalized per row.
+- Pairs of words, for glides like 你吃了吗 and for the text before a glide: counts in CPED with absolute discounting,
+  blended with pairs inside of dictionary entries. Everything else is as likely as anywhere in running text, where words
+  are shorter on average than those that are glided one by one. The 400000 pairs that matter most are kept.
+- How often the words are the last ones of a clause in CPED: 了 or 吗 often are, 跟 or 很 hardly ever. Used for the end of
+  glides with several words, and for entries like 不跟 when they are counted.
+- Bigram of syllables, for pairs of words that are not listed: word boundaries inside of the 3 and 4 character entries
+  of the dictionary, smoothed, normalized per row.
 - Auxiliary codes: the first two variants of a character, as in Rime. Square root of the weights, because these codes
   are typed when the wanted character is not the first candidate.
 
@@ -54,6 +61,8 @@ Because of FrequencyWords, `glide_flypy.bin` as a whole is licensed under
 - [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave, made from
   [OpenSubtitles 2018](https://opus.nlpl.eu/OpenSubtitles2018.php), CC BY-SA 4.0. Changes: only words of the dictionary
   above, converted to flypy, mixed with the other sources.
+- Counts of words and pairs of words in [CPED](https://github.com/scutcyr/CPED) (Chen et al., 2022),
+  [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). No text of it is in the file.
 - Word counts of [KdConv](https://github.com/thu-coai/KdConv) (Zhou et al., 2020) and
   [CrossWOZ](https://github.com/thu-coai/CrossWOZ) (Zhu et al., 2020), both
   [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). No text of them is in the file.
@@ -74,15 +83,17 @@ Because of FrequencyWords, `glide_flypy.bin` as a whole is licensed under
 > COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 > OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## File format, version 1
+## File format, version 2
 
 Little-endian. A cost is `round(-ln P / costUnit)`.
 
 ```
 header, 64 bytes, rest zero
-  0 u32 magic "GLD1"     4 u32 version 1
+  0 u32 magic "GLD1"     4 u32 version 2
   8 u32 N  trie nodes   12 u32 W  words      16 u32 T  UTF-16 units of text
  20 u32 S  syllables    24 u32 A  aux codes  28 f32 costUnit
+ 32 u32 C  words that are the first ones of pairs, or 0 without pairs
+ 36 u32 M  words that are the second ones    40 u32 Q  pairs
 sections without padding
  childMask u32[N]   bit c: the node has a child for the letter 'a'+c
  cost      u8[N]    254 = clamped, 255 = no word ends here
@@ -92,7 +103,15 @@ sections without padding
  bigram    i8[S*S]  added to the cost of a word: row = syllable before it, column = its first syllable
  auxStart  u16[S+1] range of the aux codes of a syllable
  auxA u8[A], auxB u8[A] (255 = one letter only), auxCost u8[A], auxChar u16[A]
+ context     u32[C]   nodes of the first words, ascending
+ contextCost i8[C]    added to the cost of any word after them that has no pair
+ contextEnd  i8[C]    cost if nothing follows, compared with other words
+ contextMore i8[C]    cost if anything follows
+ pairStart   u32[C+1] range of the pairs of a first word. Missing if C = 0
+ next        u32[M]   nodes of the second words, ascending
+ pairNext    u16[Q]   index in next, ascending for each first word
+ pairCost    i8[Q]    added to the cost of the second word, instead of contextCost and bigram
 ```
 
-Nodes are in breadth-first order and children ascend by letter, so the first child of node i is
+Version 1 had no pairs. Nodes are in breadth-first order and children ascend by letter, so the first child of node i is
 1 + the number of bits set in childMask[0..i-1].

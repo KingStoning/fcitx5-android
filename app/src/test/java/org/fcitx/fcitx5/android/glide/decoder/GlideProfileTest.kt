@@ -139,7 +139,7 @@ class GlideProfileTest {
         val profile = GlideProfile.decode(old)
         Assert.assertEquals(50, profile.count)
         Assert.assertEquals(profile.encode(), GlideProfile.decode(profile.encode()).encode())
-        Assert.assertTrue(profile.encode().startsWith("3,50,200,"))
+        Assert.assertTrue(profile.encode().startsWith("4,50,200,"))
         Assert.assertEquals(0f, profile.auxCost, 0f)
     }
 
@@ -153,6 +153,36 @@ class GlideProfileTest {
         Assert.assertTrue(profile.auxCost < 0f)
         Assert.assertEquals(0f, profile.pull, 0f)
         Assert.assertEquals(profile.encode(), GlideProfile.decode(profile.encode()).encode())
+    }
+
+    @Test
+    fun loadsVersion3() {
+        // the same, and how far a thumb falls short
+        val old = "3,50," + List(58) { "200,60000" }.joinToString(",") +
+                ",900,50000,100,20000,-100,20000,50000,30000,-250000,40000"
+        val profile = GlideProfile.decode(old)
+        Assert.assertEquals(50, profile.count)
+        Assert.assertEquals(-0.25f, profile.pull, 0f)
+        Assert.assertEquals(GlideProfile().moveRate, profile.moveRate, 0f)
+        Assert.assertEquals(profile.encode(), GlideProfile.decode(profile.encode()).encode())
+    }
+
+    /** Whether somebody draws circles, rests, or does nothing special on keys that are hit twice */
+    @Test
+    fun learnsHowKeysAreRepeated() {
+        fun learn(path: GlidePath) = GlideProfile().apply { repeat(30) { observe(path, layout, "buui", true, 1f) } }
+        val usual = GlideProfile()
+        val circles = learn(TestFinger.draw("bui", detourAt = 1, detour = TestFinger.circle(0.25f)))
+        Assert.assertTrue(circles.moveRate > usual.moveRate + 0.1f)
+        Assert.assertTrue(circles.restRate < usual.restRate)
+        val rests = learn(TestFinger.draw("buuuui"))
+        Assert.assertTrue(rests.restRate > usual.restRate + 0.1f)
+        Assert.assertTrue(rests.moveRate < usual.moveRate)
+        val nothing = learn(TestFinger.draw("bui"))
+        Assert.assertTrue(nothing.moveRate < usual.moveRate && nothing.restRate < usual.restRate)
+        // nobody loses the possibility to change that
+        Assert.assertTrue(nothing.moveRate > 0.05f && circles.moveRate < 0.5f)
+        Assert.assertEquals(circles.moveRate, GlideProfile.decode(circles.encode()).moveRate, 0.001f)
     }
 
     /** Falls short of keys, the more the further away from the thumb they are */
@@ -217,7 +247,7 @@ class GlideProfileTest {
         val empty = GlideProfile().encode()
         val text = GlideProfile().learn(0.2f, 50).encode()
         val damaged = listOf(
-            "", "1", "abc", "$text,0", text.dropLast(20), "4" + text.drop(1), text.replace(',', ';'),
+            "", "1", "abc", "$text,0", text.dropLast(20), "5" + text.drop(1), "3" + text.drop(1), text.replace(',', ';'),
             text.replaceFirst(",50,", ",-1,"), text.replaceFirst(",50,", ",50,999999"),
             text.substringBeforeLast(',') + ",-5", text.replaceFirst(",50,", ",99999999999,")
         )

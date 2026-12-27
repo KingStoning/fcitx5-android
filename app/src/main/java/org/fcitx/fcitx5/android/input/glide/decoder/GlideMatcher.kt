@@ -8,6 +8,7 @@ import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -61,10 +62,23 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
     private val costs = FloatArray(MAX_KEYS * GlideTrace.MAX_POINTS)
     private val back = ShortArray(MAX_KEYS * GlideTrace.MAX_POINTS)
 
+    /**
+     * Where the finger arrived at a repeated key if it left it and came back: number of the point,
+     * otherwise the same
+     */
+    private val arrival = ShortArray(MAX_KEYS * GlideTrace.MAX_POINTS)
+
+    /** Number of points in the row of the first key: more than the start if the finger may leave it and come back */
+    private var startCount = 1
+
+    /** Where the finger arrived at the last key before it went on to the last point */
+    private var endArrival = 0
+
     // How the last sequence fits, valid if it had a cost: its keys without repetitions and their points of the trace
     var keyCount = 0
         private set
     private val points = IntArray(MAX_KEYS)
+    private val hasMoved = BooleanArray(MAX_KEYS)
 
     /** Errors compared with those expected for an average person at this speed, squared */
     var meanSquareError = 0f
@@ -73,6 +87,13 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
     fun key(k: Int) = key[k]
 
     fun point(k: Int) = points[k]
+
+    /** Whether key [k] was hit more than once, and what the finger did there: come back, only rest, or neither */
+    fun isRepeated(k: Int) = stays[k] > 0
+
+    fun hasMoved(k: Int) = hasMoved[k]
+
+    fun hasRested(k: Int) = !hasMoved[k] && trace.dwell[points[k]] - normalDwell[k] > CLEAR_REST
 
     /** Unit vector from the key before [k], 0 if it's the same one */
     fun directionX(k: Int) = directionX[k]
@@ -140,31 +161,109 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         fixed += prepare(keys)
 
         costs[0] = distanceCost(0, 0) + signCost(0, 0)
+        startCount = 1
+        val first = key[0] * trace.size
+        if (canReturn(0, keys) && nearCount[key[0]] > 0 && near[first].toInt() == 0) {
+            startCount = nearCount[key[0]]
+            costs.fill(Float.MAX_VALUE, 1, startCount)
+            comeBack(0, startCount)
+        }
         for (k in 1 until keys) {
-            if (!reach(k, k == keys - 1)) return Float.MAX_VALUE
+            if (!reach(k, k == keys - 1, canReturn(k, keys))) return Float.MAX_VALUE
         }
         return fixed + finish(keys, costs[(keys - 1) * GlideTrace.MAX_POINTS])
     }
 
+    /**
+     * Whether the finger may leave key [k] and come back. If it's the only key, that's between its start
+     * and its end
+     */
+    private fun canReturn(k: Int, keys: Int) = stays[k] > 0 && !isOnlyKey(keys)
+
+    private fun isOnlyKey(keys: Int) = keys == 2 && key[0] == key[1]
+
+    /** Cost of the way of a trace that belongs to one key: straight, or anything around it */
+    private fun onlyKeyCost(): Float {
+        val cost = bendCost(0, trace.size - 1)
+        return if (nearCount[key[0]] == trace.size) min(cost, onlyKeyMoveCost()) else cost
+    }
+
+    private fun onlyKeyMoveCost(): Float {
+        val circle = trace.circleAt(0, trace.size - 1)
+        val cost = if (circle < 0) parameters.onlyKeyMoveCost else {
+            min(parameters.onlyKeyMoveCost, parameters.circleCost - parameters.circleOdds(trace, circle))
+        }
+        return cost - ln(profile?.moveRate ?: GlideProfile.MOVE_RATE)
+    }
+
+    /**
+     * Cost of going away from repeated key [k] at one point and coming back to it at another. It replaces [signCost]:
+     * the way takes its time, that's no rest
+     */
+    private fun excursionCost(k: Int, from: Int, to: Int): Float {
+        if (from == to) return 0f
+        if (trace.nearUntil[from] < to) return Float.MAX_VALUE
+        val dx = trace.x[to] - trace.x[from]
+        val dy = trace.y[to] - trace.y[from]
+        return (dx * dx + dy * dy) / (2 * parameters.returnSigma * parameters.returnSigma) - signCost(k, from) +
+                moveCost(k, from, to)
+    }
+
+    private fun moveCost(k: Int, from: Int, to: Int): Float {
+        val circle = trace.circleAt(from, to)
+        val dwell = max(trace.dwell[from], trace.dwell[to]) - normalDwell[k]
+        val turned = trace.turned(from, to)
+        return parameters.moveCost(trace, circle, turned, dwell, profile) - roundEvidence(k, turned)
+    }
+
+    private fun roundEvidence(k: Int, turned: Float) = if (stays[k] > 1) parameters.roundEvidence(turned) else 0f
+
+    /** Lowers the costs of the points of key [k] that are reached by an excursion from another point of the same key */
+    private fun comeBack(k: Int, count: Int) {
+        val start = key[k] * trace.size
+        val row = k * GlideTrace.MAX_POINTS
+        // from the last to the first, so that nobody comes back twice
+        for (j in count - 1 downTo 0) {
+            arrival[row + j] = j.toShort()
+            val to = near[start + j].toInt()
+            for (i in j - 1 downTo 0) {
+                val from = near[start + i].toInt()
+                if (costs[row + i] == Float.MAX_VALUE) continue
+                val excursion = excursionCost(k, from, to)
+                if (excursion == Float.MAX_VALUE) continue
+                val cost = costs[row + i] + excursion
+                if (cost < costs[row + j]) {
+                    costs[row + j] = cost
+                    arrival[row + j] = i.toShort()
+                }
+            }
+        }
+    }
+
     /** Fills the row of key [k] from that of the key before, returns false if there is no way */
-    private fun reach(k: Int, isLast: Boolean): Boolean {
+    private fun reach(k: Int, isLast: Boolean, canReturn: Boolean): Boolean {
         val size = trace.size
+        // the same rest or circle is no sign for two keys
+        val isRepeated = stays[k] > 0 && stays[k - 1] > 0
         val start = key[k] * size
         val startBefore = key[k - 1] * size
         val row = k * GlideTrace.MAX_POINTS
         val rowBefore = row - GlideTrace.MAX_POINTS
-        val count = if (isLast) 1 else nearCount[key[k]]
-        val countBefore = if (k == 1) 1 else nearCount[key[k - 1]]
+        val endsHere = isLast && !canReturn
+        val count = if (endsHere) 1 else nearCount[key[k]]
+        val countBefore = if (k == 1) startCount else nearCount[key[k - 1]]
+        val isSameKey = key[k] == key[k - 1]
         var reachable = false
         for (j in 0 until count) {
-            val point = if (isLast) size - 1 else near[start + j].toInt()
+            val point = if (endsHere) size - 1 else near[start + j].toInt()
             var best = Float.MAX_VALUE
             var bestIndex = 0
             for (i in 0 until countBefore) {
-                val from = if (k == 1) 0 else near[startBefore + i].toInt()
+                val from = if (k == 1 && i == 0) 0 else near[startBefore + i].toInt()
                 if (from > point) break
                 if (costs[rowBefore + i] >= best) continue
-                val cost = costs[rowBefore + i] + bendCost(from, point)
+                var cost = costs[rowBefore + i] + if (isSameKey) onlyKeyCost() else bendCost(from, point)
+                if (isRepeated) cost += sharedEvidence(k, from, point)
                 if (cost < best) {
                     best = cost
                     bestIndex = i
@@ -177,7 +276,38 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             costs[row + j] = best
             back[row + j] = bestIndex.toShort()
         }
+        if (canReturn && reachable) {
+            if (isLast) return comeToEnd(k, count)
+            comeBack(k, count)
+        } else {
+            for (j in 0 until count) arrival[row + j] = j.toShort()
+        }
         return reachable
+    }
+
+    /**
+     * Like [comeBack], but the way always ends at the last point of the trace. It's the only one in the
+     * row after this
+     */
+    private fun comeToEnd(k: Int, count: Int): Boolean {
+        val start = key[k] * trace.size
+        val row = k * GlideTrace.MAX_POINTS
+        var best = Float.MAX_VALUE
+        var bestIndex = 0
+        for (i in count - 1 downTo 0) {
+            val from = near[start + i].toInt()
+            if (costs[row + i] == Float.MAX_VALUE) continue
+            val excursion = excursionCost(k, from, trace.size - 1)
+            if (excursion < Float.MAX_VALUE && costs[row + i] + excursion < best) {
+                best = costs[row + i] + excursion
+                bestIndex = i
+            }
+        }
+        if (best == Float.MAX_VALUE) return false
+        costs[row] = best
+        back[row] = back[row + bestIndex]
+        endArrival = near[start + bestIndex].toInt()
+        return true
     }
 
     /** Sets up the error distribution of each key, returns the part of the cost that depends on the keys only */
@@ -255,18 +385,28 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         return (wxx[k] * ex * ex + 2 * wxy[k] * ex * ey + wyy[k] * ey * ey) / 2
     }
 
+    /** What was counted at repeated key [k] - 1 and is counted again at [k] */
+    private fun sharedEvidence(k: Int, from: Int, point: Int): Float {
+        val circle = trace.circleAt(from, point)
+        val isSameRest = (point - from) * trace.step <= GlideTrace.DWELL_SIZE
+        if (circle < 0 && !isSameRest) return 0f
+        return max(parameters.repeatEvidence(trace, from, normalDwell[k - 1], profile), 0f)
+    }
+
     /** People slow down at keys they aim at, and even more so where they type a letter twice */
     private fun signCost(k: Int, point: Int): Float {
-        val stay = if (stays[k] == 0) 0f else {
-            val odds = parameters.dwellWeight * (trace.dwell[point] - normalDwell[k])
-            -ln(1 - parameters.dwellShare + parameters.dwellShare * exp(odds.coerceIn(-MAX_LN_ODDS, MAX_LN_ODDS)))
-        }
-        if (isEnd[k]) return stay
+        if (stays[k] == 0) return passCost(k, point)
+        return passCost(k, point) - roundEvidence(k, trace.turnedAround(point)) -
+                parameters.repeatEvidence(trace, point, normalDwell[k], profile)
+    }
+
+    private fun passCost(k: Int, point: Int): Float {
+        if (isEnd[k]) return 0f
         var slowdown = trace.slowdown[point]
         if (point > 0) slowdown = max(slowdown, trace.slowdown[point - 1])
         if (point < trace.size - 1) slowdown = max(slowdown, trace.slowdown[point + 1])
         val missing = 1 - slowdown
-        return stay + missing *
+        return missing *
                 (parameters.matchTurnCost + (parameters.matchPassCost - parameters.matchTurnCost) * pass[k])
     }
 
@@ -274,7 +414,6 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
      * People can show that auxiliary letters follow by resting on the key before them. Only valid after [cost] of the
      * same [letters].
      * @param beforeAux bit mask of letters, see [GlideSearch.lettersBeforeAux]
-     * @return zero or negative
      */
     fun restCost(letters: ByteArray, count: Int, beforeAux: Int): Float {
         if (beforeAux == 0) return 0f
@@ -282,6 +421,9 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         var k = -1
         for (i in 0 until count) {
             if (k < 0 || key[k] != letters[i].toInt()) k++
+            if (beforeAux ushr i and 1 != 0 && i < count - 1 && letters[i + 1] == letters[i] &&
+                hasMoved[k]
+            ) cost += parameters.auxMoveCost
             // the finger also rests at both ends, for other reasons
             if (beforeAux ushr i and 1 == 0 || k == 0 || k == keyCount - 1) continue
             val rest = ln(trace.restNear(points[k]) / parameters.auxRestTime) /
@@ -303,12 +445,25 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         var index = 0
         var signs = 0f
         for (k in keys - 1 downTo 0) {
-            val point = when (k) {
-                keys - 1 -> size - 1
-                0 -> 0
-                else -> near[key[k] * size + index].toInt()
+            val start = key[k] * size
+            val row = k * GlideTrace.MAX_POINTS
+            val point: Int
+            var leave = size - 1
+            if (k == keys - 1) {
+                point = if (canReturn(k, keys)) endArrival else size - 1
+                if (isOnlyKey(keys) && onlyKeyCost() < bendCost(0, size - 1)) signs += onlyKeyCost()
+            } else if (k == 0) {
+                point = 0
+                leave = if (index > 0) near[start + index].toInt() else 0
+            } else {
+                leave = near[start + index].toInt()
+                index = arrival[row + index].toInt()
+                point = near[start + index].toInt()
             }
+            signs += excursionCost(k, point, leave)
             points[k] = point
+            val circle = trace.circleAt(point)
+            hasMoved[k] = leave != point || circle >= 0 && parameters.circleOdds(trace, circle) > CLEAR_CIRCLE
             val ex = trace.x[point] - trace.keyX[key[k]] - meanX[k]
             val ey = trace.y[point] - trace.keyY[key[k]] - meanY[k]
             sumX += wxx[k] * ex + wxy[k] * ey
@@ -317,7 +472,8 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             axy += wxy[k]
             ayy += wyy[k]
             signs += signCost(k, point)
-            index = if (k > 0) back[k * GlideTrace.MAX_POINTS + index].toInt() else 0
+            if (k < keys - 1 && stays[k] > 0 && stays[k + 1] > 0) signs += sharedEvidence(k + 1, point, points[k + 1])
+            index = if (k > 0) back[row + index].toInt() else 0
         }
         val determinant = axx * ayy - axy * axy
         val explained = (ayy * sumX * sumX - 2 * axy * sumX * sumY + axx * sumY * sumY) / determinant / 2
@@ -346,8 +502,11 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         /** in key widths */
         private const val MAX_DISTANCE = 1.5f
 
-        /** Limits the evidence of the time spent at a key */
-        private const val MAX_LN_ODDS = 4f
+        /** See [GlideParameters.circleOdds]: that's hardly by chance */
+        private const val CLEAR_CIRCLE = 2.5f
+
+        /** Longer than usual by this much (ln) is a rest */
+        private const val CLEAR_REST = 0.75f
 
         /** Mean of ln(1 + distance from key to key) */
         private const val AVERAGE_LN_DISTANCE = 1.2f

@@ -16,7 +16,9 @@ import org.junit.Assert
 import org.junit.Test
 import java.io.File
 import java.util.Random
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 /** With the model of the app where nothing else is said */
 class GlideDecoderTest {
@@ -100,6 +102,65 @@ class GlideDecoderTest {
         val decoder = GlideDecoder(lexicon)
         fun repeated(drawn: String) = decode(drawn, decoder = decoder).first { it.keys == "buui" }.probability
         Assert.assertTrue(repeated("buui") > repeated("bui") + 0.1f)
+    }
+
+    private val detours = mapOf(
+        "circle" to TestFinger.circle(0.25f), "large circle" to TestFinger.circle(0.35f),
+        "there and back" to TestFinger.outAndBack(0.3f, 0.6f)
+    )
+
+    /** Like [longStopMeansRepeatedLetter], and nobody has to stop for that */
+    @Test
+    fun detourMeansRepeatedLetter() {
+        val lexicon = TestLexicon().word("buui", "a", 6f).word("bui", "b", 6f)
+            .word("uuib", "c", 6f).word("uib", "d", 6f)
+            .word("ibuu", "e", 6f).word("ibu", "f", 6f).build()
+        val decoder = GlideDecoder(lexicon)
+        // in the middle, at the start and at the end
+        for ((keys, repeated) in listOf("bui" to "buui", "uib" to "uuib", "ibu" to "ibuu")) {
+            Assert.assertEquals(keys, decode(keys, decoder = decoder)[0].keys)
+            for ((name, detour) in detours) {
+                val path = TestFinger.draw(keys, detourAt = keys.indexOf('u'), detour = detour)
+                val best = decoder.decode(path, TestFinger.layout)[0]
+                Assert.assertEquals("$keys $name", repeated, best.keys)
+                Assert.assertTrue("$keys $name", best.probability > 0.6f)
+            }
+        }
+    }
+
+    @Test
+    fun detourOnOneKeyMeansRepeatedLetter() {
+        for (letter in listOf("u", "i", "f", "x")) for ((name, detour) in detours) {
+            val path = TestFinger.draw(letter, detourAt = 0, detour = detour)
+            Assert.assertEquals("$letter $name", letter + letter, decoder.decode(path, TestFinger.layout)[0].keys)
+        }
+    }
+
+    /** With the model of the app, although `ni` alone is much more likely than `niii` */
+    @Test
+    fun circlesFindTripleLetters() {
+        val path = TestFinger.draw("ni", detourAt = 1, detour = TestFinger.circle(0.25f) + TestFinger.circle(0.25f))
+        val results = decoder.decode(path, TestFinger.layout, DIRECT)
+        Assert.assertTrue(results.take(2).any { it.keys == "niii" })
+    }
+
+    /** Three hits of a key, then two of another one, in a trace of several words */
+    @Test
+    fun severalRepetitionsInOneTrace() {
+        val lexicon = TestLexicon().word("ni", "你", 5f).word("ii", "吃", 6f).word("fftn", "粉条", 9f)
+            .word("le", "了", 5f).word("ma", "吗", 6f).build()
+        val circles = TestFinger.circle(0.25f) + TestFinger.circle(0.25f)
+        val path = TestFinger.draw("niftnlema", detourAt = 1, detour = circles)
+        val keys = GlideDecoder(lexicon).decode(path, TestFinger.layout, GlideContext()).map { it.keys }
+        Assert.assertTrue("$keys", "niiifftnlema" in keys)
+    }
+
+    /** Going to the next key and back is no reason to forget that key */
+    @Test
+    fun findsNeighboursOnTheWayBack() {
+        for (keys in listOf("uibu", "jiui", "uiuv")) {
+            Assert.assertTrue(keys, decode(keys).any { it.keys == keys })
+        }
     }
 
     /** The same deviation from the keys says less if the finger was fast */
@@ -210,6 +271,59 @@ class GlideDecoderTest {
         Assert.assertEquals("er", decoder.decode(between, layout, GlideContext(previousSyllable = "wo"))[0].keys)
     }
 
+    /** -ln P of the letters that were drawn, for comparisons between lexicons and contexts */
+    private fun cost(lexicon: TestLexicon, keys: String, context: GlideContext = GlideContext()) =
+        decode(keys, context, GlideDecoder(lexicon.build())).first { it.keys == keys }.cost
+
+    /** 你吃 as 你 and 吃 */
+    @Test
+    fun knowsWhichWordsFollowEachOther() {
+        fun lexicon() = TestLexicon().word("ni", "你", 5f).word("ii", "吃", 7f).word("ui", "是", 5f)
+        val unknown = cost(lexicon(), "niii")
+        Assert.assertTrue(cost(lexicon().pair("ni", "ii", -2f), "niii") < unknown - 1f)
+        // a pair replaces the cost of all others
+        Assert.assertEquals(unknown, cost(lexicon().pair("ni", "ii", 0f).otherPairs("ni", 2f), "niii"), 0.01f)
+        Assert.assertTrue(cost(lexicon().pair("ni", "ui", 0f).otherPairs("ni", 2f), "niii") > unknown + 1f)
+    }
+
+    @Test
+    fun lastPartOfAWordTellsWhatFollows() {
+        fun lexicon() = TestLexicon().word("nihcii", "你好吃", 7f).word("hcii", "好吃", 7f).word("ii", "吃", 7f)
+            .word("fg", "风", 7f)
+        val unknown = cost(lexicon(), "nihciifg")
+        val syllable = lexicon().pair("ii", "fg", -2f)
+        Assert.assertTrue(cost(syllable, "nihciifg") < unknown - 1f)
+        // more is known about the last two syllables, and even more about the whole word
+        val syllables = syllable.pair("hcii", "fg", 2f)
+        Assert.assertTrue(cost(syllables, "nihciifg") > unknown + 1f)
+        Assert.assertEquals(unknown, cost(syllables.pair("nihcii", "fg", 0f), "nihciifg"), 0.01f)
+    }
+
+    /** 你跟 is seldom all that somebody says */
+    @Test
+    fun knowsWhichWordsComeLast() {
+        fun lexicon() = TestLexicon().word("ni", "你", 5f).word("gf", "跟", 6f).word("wo", "我", 5f)
+        fun change(keys: String) = cost(lexicon().end("gf", 3f, -1f), keys) - cost(lexicon(), keys)
+        Assert.assertTrue(change("nigf") > 0.5f)
+        Assert.assertTrue(change("nigfwo") < -0.1f)
+        // nothing is known about single words, people glide any word on its own
+        Assert.assertEquals(0f, change("gf"), 0.001f)
+    }
+
+    @Test
+    fun wordsBeforeTheTraceTellWhatFollows() {
+        val lexicon = TestLexicon().word("ma", "吗", 6f).word("le", "了", 4f).word("hcle", "好了", 7f)
+            .pair("le", "ma", -2f).pair("hcle", "ma", 2f)
+        fun after(text: String, syllable: String = "") =
+            cost(lexicon, "ma", GlideContext(previousText = text, previousSyllable = syllable))
+        val unknown = after("")
+        Assert.assertTrue(after("吃了") < unknown - 1f)
+        Assert.assertTrue(after("好了") > unknown + 1f)
+        Assert.assertEquals(unknown, after("吃"), 0.001f)
+        // the letters help when the text is not in the lexicon
+        Assert.assertEquals(after("吃了"), after("乐", "le"), 0.001f)
+    }
+
     @Test
     fun ignoresInvalidContext() {
         for (previous in listOf("w", "wom", "W1", "我们", "zz")) {
@@ -255,6 +369,9 @@ class GlideDecoderTest {
         decode(FloatArray(50) { 1e30f * (it - 25) }, FloatArray(50) { -1e30f }, IntArray(50) { it })
         decode(floatArrayOf(Float.MAX_VALUE, -Float.MAX_VALUE), floatArrayOf(0f, 0f), intArrayOf(0, 1))
         decode(FloatArray(500) { 300f }, FloatArray(500) { 100f }, IntArray(500) { it * 8 })
+        decode(FloatArray(500) { 300f + it % 2 }, FloatArray(500) { 100f }, IntArray(500) { it * 8 })
+        // round and round
+        decode(FloatArray(5000) { 300f + 30 * cos(it / 5f) }, FloatArray(5000) { 100f + 30 * sin(it / 5f) }, IntArray(5000) { it * 8 })
         val x = FloatArray(200) { random.nextFloat() * 1080 }
         val y = FloatArray(200) { random.nextFloat() * 486 }
         decode(x, y, IntArray(200))

@@ -9,9 +9,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Arrays
 
 /**
- * Language data for [GlideDecoder]: a letter trie with word costs, costs of neighbouring syllables, and
+ * Language data for [GlideDecoder]: a letter trie with word costs, costs of neighbouring syllables and words, and
  * auxiliary codes. Immutable, so it can be shared between threads. `tools/glide` has the description of
  * the file format and the scripts that produce it.
  *
@@ -30,7 +31,17 @@ class GlideModel private constructor(
     internal val auxFirst: ByteArray,
     internal val auxSecond: ByteArray,
     private val auxCost: ByteArray,
-    private val auxChar: CharArray
+    private val auxChar: CharArray,
+    /** Nodes of words with a list of words that often follow them, ascending. An index in here is called context */
+    private val contextNodes: IntArray,
+    private val contextCost: ByteArray,
+    private val contextEnd: ByteArray,
+    private val contextMore: ByteArray,
+    private val pairStart: IntArray,
+    /** Nodes of the words in the lists, ascending. The lists contain indices in here, ascending */
+    private val nextNodes: IntArray,
+    private val pairNext: CharArray,
+    private val pairCost: ByteArray
 ) {
     /** Children of a node are consecutive and ordered by letter, this is the index of the first one */
     internal val firstChild = IntArray(childMask.size)
@@ -44,6 +55,10 @@ class GlideModel private constructor(
 
     private val syllableCount = syllableCodes.size
     private val syllableIndex = ShortArray(LETTERS * LETTERS) { -1 }
+
+    /** Context of each syllable, or -1 */
+    private val syllableContext = IntArray(syllableCodes.size) { -1 }
+    private val contextOfText = HashMap<String, Int>(2 * contextNodes.size)
 
     val nodeCount get() = childMask.size
     val wordCount get() = textLength.size
@@ -89,6 +104,23 @@ class GlideModel private constructor(
             syllableIndex[code] = i.toShort()
         }
 
+        if (contextNodes.isNotEmpty()) {
+            check(isAscending(contextNodes)) { "bad order of contexts" }
+            check(contextNodes.all { it in childMask.indices && isWord(it) }) { "bad context" }
+            check(isAscending(nextNodes) && nextNodes.all { it in childMask.indices && isWord(it) }) { "bad next word" }
+            check(pairStart[0] == 0 && pairStart[contextNodes.size] == pairNext.size) { "bad range of word pairs" }
+            for (i in contextNodes.indices) {
+                check(pairStart[i] <= pairStart[i + 1]) { "bad range of word pairs" }
+                // several words can have the same text when a character has more than one reading
+                val text = text(contextNodes[i])
+                val old = contextOfText[text]
+                if (old == null || wordCost(contextNodes[i]) < wordCost(contextNodes[old])) contextOfText[text] = i
+            }
+            for (i in syllableCodes.indices) {
+                val node = syllableNode(syllableCodes[i] / LETTERS, syllableCodes[i] % LETTERS)
+                if (node >= 0) syllableContext[i] = context(node)
+            }
+        }
         check(auxStart[0] == 0 && auxStart[syllableCount] == auxFirst.size) { "bad range of auxiliary codes" }
         for (i in 0 until syllableCount) {
             check(auxStart[i] <= auxStart[i + 1]) { "bad range of auxiliary codes" }
@@ -105,6 +137,12 @@ class GlideModel private constructor(
         val mask = childMask[node]
         if (mask ushr letter and 1 == 0) return -1
         return firstChild[node] + Integer.bitCount(mask and ((1 shl letter) - 1))
+    }
+
+    /** @return the node two letters after [node], or -1 */
+    internal fun syllableNode(first: Int, second: Int, node: Int = 0): Int {
+        val middle = child(node, first)
+        return if (middle < 0) -1 else child(middle, second)
     }
 
     /** @return node of the word with these letters, or -1 */
@@ -144,6 +182,37 @@ class GlideModel private constructor(
     /** Added to the cost of a word that starts with syllable [next] when it follows syllable [previous] */
     internal fun bigramCost(previous: Int, next: Int) = bigram[previous * syllableCount + next] * costUnit
 
+    /** @return context (a number for the functions below) of the word that ends in [node], or -1 */
+    internal fun context(node: Int) = Arrays.binarySearch(contextNodes, node).coerceAtLeast(-1)
+
+    /** Context of a one syllable word, or -1 */
+    internal fun syllableContext(syllable: Int) = syllableContext[syllable]
+
+    /** Context of the longest word at the end of [text], or -1 */
+    internal fun contextOfText(text: String): Int {
+        for (length in minOf(text.length, MAX_CONTEXT_CHARACTERS) downTo 1) {
+            contextOfText[text.substring(text.length - length)]?.let { return it }
+        }
+        return -1
+    }
+
+    /** Added to the cost of a word after [context] that is not in its list */
+    internal fun contextCost(context: Int) = contextCost[context] * costUnit
+
+    /** Cost of [context] at the end of what is said, compared with other words */
+    internal fun endCost(context: Int) = contextEnd[context] * costUnit
+
+    /** The same for another word after it, whichever it is */
+    internal fun moreCost(context: Int) = contextMore[context] * costUnit
+
+    /** Added to the cost of the word that ends in [node] after [context], or NaN if it is not in the list */
+    internal fun pairCost(context: Int, node: Int): Float {
+        val next = Arrays.binarySearch(nextNodes, node)
+        if (next < 0) return Float.NaN
+        val pair = Arrays.binarySearch(pairNext, pairStart[context], pairStart[context + 1], next.toChar())
+        return if (pair < 0) Float.NaN else pairCost[pair] * costUnit
+    }
+
     /** Cost of auxiliary code [entry] (see [auxStart]) in nats, given its syllable */
     internal fun auxCost(entry: Int) = (auxCost[entry].toInt() and 0xff) * costUnit
 
@@ -156,9 +225,11 @@ class GlideModel private constructor(
         internal const val NO_LETTER: Byte = -1
 
         private const val MAGIC = 0x31444C47 // "GLD1"
-        private const val VERSION = 1
+        private const val VERSION = 2
         private const val HEADER_SIZE = 64
         private const val NO_WORD: Byte = -1
+
+        private const val MAX_CONTEXT_CHARACTERS = 4
 
         /** Distance of the entries in the tables that find the text of a word */
         private const val BLOCK = 64
@@ -166,6 +237,7 @@ class GlideModel private constructor(
         // far more than a phone should load, only there to recognize a corrupt header
         private const val MAX_NODES = 1 shl 22
         private const val MAX_TEXT = 1 shl 24
+        private const val MAX_PAIRS = 1 shl 22
 
         /**
          * Reads a model, [input] is not closed.
@@ -178,7 +250,8 @@ class GlideModel private constructor(
                 check(header.limit() == HEADER_SIZE) { "header is truncated" }
                 check(header.getInt() == MAGIC) { "wrong magic number" }
                 val version = header.getInt()
-                check(version == VERSION) { "version $version is not supported" }
+                // version 1 has zeros where the numbers of word pairs are
+                check(version in 1..VERSION) { "version $version is not supported" }
                 val nodes = header.count("nodes", 1..MAX_NODES)
                 val words = header.count("words", 0..nodes)
                 val text = header.count("characters", 0..MAX_TEXT)
@@ -186,9 +259,14 @@ class GlideModel private constructor(
                 val aux = header.count("auxiliary codes", 0..0xffff)
                 val costUnit = header.getFloat()
                 check(costUnit > 0f && costUnit <= 1f) { "bad cost unit $costUnit" }
+                val contexts = header.count("words before others", 0..words)
+                val nextWords = header.count("words after others", 0..minOf(words, 0xffff))
+                val pairs = header.count("word pairs", 0..MAX_PAIRS)
+                val pairStarts = if (contexts == 0) 0 else contexts + 1
 
                 val size = 5 * nodes + words + 2 * text +
-                        2 * syllables + syllables * syllables + 2 * (syllables + 1) + 5 * aux
+                        2 * syllables + syllables * syllables + 2 * (syllables + 1) + 5 * aux +
+                        7 * contexts + 4 * pairStarts + 4 * nextWords + 3 * pairs
                 val body = ByteBuffer.wrap(readUpTo(input, size)).order(ByteOrder.LITTLE_ENDIAN)
                 check(body.limit() == size) { "${body.limit()} bytes of data instead of $size" }
                 // arguments are evaluated in the order of the sections in the file
@@ -204,12 +282,22 @@ class GlideModel private constructor(
                     auxFirst = body.bytes(aux),
                     auxSecond = body.bytes(aux),
                     auxCost = body.bytes(aux),
-                    auxChar = body.chars(aux)
+                    auxChar = body.chars(aux),
+                    contextNodes = body.ints(contexts),
+                    contextCost = body.bytes(contexts),
+                    contextEnd = body.bytes(contexts),
+                    contextMore = body.bytes(contexts),
+                    pairStart = body.ints(pairStarts),
+                    nextNodes = body.ints(nextWords),
+                    pairNext = body.chars(pairs),
+                    pairCost = body.bytes(pairs)
                 )
             } catch (e: IllegalStateException) {
                 throw IOException("Not a valid glide typing model: ${e.message}", e)
             }
         }
+
+        private fun isAscending(values: IntArray) = (1 until values.size).all { values[it - 1] < values[it] }
 
         private fun ByteBuffer.count(name: String, range: IntRange): Int {
             val value = getInt()

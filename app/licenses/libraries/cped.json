@@ -1,0 +1,11 @@
+{
+    "uniqueId": "scutcyr/CPED",
+    "artifactVersion": "1e4b81c",
+    "description": "Counts of words and pairs of words in these dialogues are part of the vocabulary of glide typing",
+    "name": "scutcyr/CPED",
+    "website": "https://github.com/scutcyr/CPED",
+    "tag": "native",
+    "licenses": [
+        "Apache-2.0"
+    ]
+}

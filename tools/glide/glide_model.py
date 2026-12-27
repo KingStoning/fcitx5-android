@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 # SPDX-FileCopyrightText: Copyright 2026 Fcitx5 for Android Contributors
 #
-"""Reader and writer of the glide typing model (format version 1), see README.md"""
+"""Reader and writer of the glide typing model, see README.md"""
 import argparse
 import math
 import struct
@@ -12,7 +12,7 @@ import sys
 import numpy as np
 
 MAGIC = 0x31444C47  # "GLD1"
-VERSION = 1
+VERSION = 2
 HEADER = 64
 COST_CLAMPED = 254
 COST_NONE = 255
@@ -29,13 +29,19 @@ def _quantize(cost, unit):
     return min(max(q, 0), COST_CLAMPED)
 
 
-def write_model(path, words, syllables=None, bigram=None, aux=None, cost_unit=DEFAULT_COST_UNIT):
+def _signed(costs, unit):
+    return np.clip(np.floor(np.array(costs, dtype=np.float64) / unit + 0.5), -127, 127).astype('<i1').tobytes()
+
+
+def write_model(path, words, syllables=None, bigram=None, aux=None, pairs=None, cost_unit=DEFAULT_COST_UNIT):
     """
     :param words: iterable of (keys, cost, text): letters a..z, -ln P, text to show. When keys repeat, the
         probabilities are added and the text with the lowest cost is kept
     :param syllables: iterable of two letter codes
     :param bigram: dict (previous, next) -> nats, or an array in the order of sorted(syllables)
     :param aux: iterable of (syllable, code, cost, char), code has one or two letters
+    :param pairs: {letters of a word: (cost of all words after it that are not listed, cost if it is the last one,
+        cost if it is not, {letters of the next word: cost})}: what is added to the cost of the words
     :return: size of the file in bytes
     """
     merged = {}
@@ -51,6 +57,7 @@ def write_model(path, words, syllables=None, bigram=None, aux=None, cost_unit=DE
     keys_sorted = sorted(merged)
 
     child_mask = []
+    node = {}
     costs = []
     text_len = []
     text = []
@@ -75,6 +82,7 @@ def write_model(path, words, syllables=None, bigram=None, aux=None, cost_unit=DE
                 units = w[2].encode('utf-16-le')
                 if len(units) // 2 > 255:
                     raise ValueError(f'text of {p} is too long')
+                node[p] = len(costs)
                 costs.append(_quantize(w[0], cost_unit))
                 text_len.append(len(units) // 2)
                 text.append(units)
@@ -112,9 +120,23 @@ def write_model(path, words, syllables=None, bigram=None, aux=None, cost_unit=DE
     if len(flat) > 0xffff:
         raise ValueError('too many aux entries')
 
+    contexts = sorted((node[previous], cost, following) for previous, (*cost, following) in (pairs or {}).items())
+    following_nodes = sorted({node[keys] for _, _, following in contexts for keys in following})
+    if len(following_nodes) > 0xffff:
+        raise ValueError('too many words in pairs')
+    following_index = {i: position for position, i in enumerate(following_nodes)}
+    pair_start = [0]
+    pair_next = []
+    pair_cost = []
+    for _, _, following in contexts:
+        for i, cost in sorted((following_index[node[keys]], cost) for keys, cost in following.items()):
+            pair_next.append(i)
+            pair_cost.append(cost)
+        pair_start.append(len(pair_next))
+
     text_bytes = b''.join(text)
-    header = struct.pack('<7If', MAGIC, VERSION, len(child_mask), len(text_len), len(text_bytes) // 2, n, len(flat),
-                         cost_unit)
+    header = struct.pack('<7If3I', MAGIC, VERSION, len(child_mask), len(text_len), len(text_bytes) // 2, n, len(flat),
+                         cost_unit, len(contexts), len(following_nodes), len(pair_next))
     out = b''.join([
         header.ljust(HEADER, b'\0'),
         np.array(child_mask, dtype='<u4').tobytes(),
@@ -128,6 +150,12 @@ def write_model(path, words, syllables=None, bigram=None, aux=None, cost_unit=DE
         np.array([e[1] for e in flat], dtype='u1').tobytes(),
         np.array([e[2] for e in flat], dtype='u1').tobytes(),
         np.array([ord(e[3]) for e in flat], dtype='<u2').tobytes(),
+        np.array([i for i, _, _ in contexts], dtype='<u4').tobytes(),
+        *(_signed([cost[i] for _, cost, _ in contexts], cost_unit) for i in range(3)),
+        np.array(pair_start if contexts else [], dtype='<u4').tobytes(),
+        np.array(following_nodes, dtype='<u4').tobytes(),
+        np.array(pair_next, dtype='<u2').tobytes(),
+        _signed(pair_cost, cost_unit),
     ])
     with open(path, 'wb') as f:
         f.write(out)
@@ -140,8 +168,8 @@ class Model:
     def __init__(self, path):
         with open(path, 'rb') as f:
             data = f.read()
-        magic, version, n, w, t, s, a, unit = struct.unpack_from('<7If', data, 0)
-        if magic != MAGIC or version != VERSION:
+        magic, version, n, w, t, s, a, unit, contexts, following, pairs = struct.unpack_from('<7If3I', data, 0)
+        if magic != MAGIC or not 1 <= version <= VERSION:
             raise ValueError('not a glide model')
         pos = HEADER
 
@@ -164,6 +192,14 @@ class Model:
         self.aux_b = take('u1', a)
         self.aux_cost = take('u1', a)
         self.aux_char = take('<u2', a)
+        self.context = take('<u4', contexts)
+        self.context_cost = take('i1', contexts)
+        self.context_end = take('i1', contexts)
+        self.context_more = take('i1', contexts)
+        self.pair_start = take('<u4', contexts + 1 if contexts else 0)
+        self.next = take('<u4', following)
+        self.pair_next = take('<u2', pairs)
+        self.pair_cost = take('i1', pairs)
         if pos != len(data):
             raise ValueError(f'{len(data) - pos} bytes left over')
         counts = np.array([m.bit_count() for m in self.child_mask.tolist()], dtype=np.int64)
@@ -225,12 +261,38 @@ class Model:
     def adjustment(self, previous, following):
         return float(self.bigram[self.code_index[previous], self.code_index[following]]) * self.cost_unit
 
+    def _context(self, keys):
+        """index of a word that has a list of following words, or None"""
+        context = int(np.searchsorted(self.context, self.node(keys)))
+        return context if context < len(self.context) and self.context[context] == self.node(keys) else None
+
+    def end(self, keys):
+        """(cost of a word at the end, cost of anything after it), None if there is no list for it"""
+        context = self._context(keys)
+        if context is None:
+            return None
+        return float(self.context_end[context]) * self.cost_unit, float(self.context_more[context]) * self.cost_unit
+
+    def pair(self, previous, following):
+        """(cost of a word after another one, True if it's listed), None if there is no list for the previous one"""
+        context = self._context(previous)
+        if context is None:
+            return None
+        start, end = self.pair_start[context:context + 2].tolist()
+        i = int(np.searchsorted(self.next, self.node(following)))
+        if i < len(self.next) and self.next[i] == self.node(following):
+            position = start + int(np.searchsorted(self.pair_next[start:end], i))
+            if position < end and self.pair_next[position] == i:
+                return float(self.pair_cost[position]) * self.cost_unit, True
+        return float(self.context_cost[context]) * self.cost_unit, False
+
 
 def main():
     parser = argparse.ArgumentParser(description='Show the content of a glide model')
     parser.add_argument('model')
     parser.add_argument('keys', nargs='*', help='codes to look up, `aa:` lists the aux codes of a syllable, '
-                                                '`aa>bb` shows the bigram adjustment')
+                                                '`aa>bb` shows the bigram adjustment, `aabb+cc` a pair of words, '
+                                                '`aabb+` a word at the end and before others')
     parser.add_argument('--dump', action='store_true', help='write all words as tab separated values')
     args = parser.parse_args()
     model = Model(args.model)
@@ -239,12 +301,17 @@ def main():
             sys.stdout.write(f'{keys}\t{cost:.2f}\t{text}\n')
         return
     print(f'{model.size} bytes, {len(model.child_mask)} nodes, {len(model.text_len)} words, '
-          f'{len(model.codes)} syllables, {len(model.aux_a)} aux codes, unit {model.cost_unit:.3f}')
+          f'{len(model.codes)} syllables, {len(model.aux_a)} aux codes, {len(model.pair_next)} pairs, '
+          f'unit {model.cost_unit:.3f}')
     for keys in args.keys:
         if keys.endswith(':'):
             print(keys, ' '.join(f'{c}={t}({v:.1f})' for c, v, t in sorted(model.aux(keys[:-1]), key=lambda e: e[1])))
         elif '>' in keys:
             print(keys, f'{model.adjustment(*keys.split(">")):+.2f}')
+        elif keys.endswith('+'):
+            print(keys, model.end(keys[:-1]))
+        elif '+' in keys:
+            print(keys, model.pair(*keys.split('+')))
         else:
             found = model.lookup(keys)
             print(keys, 'no word' if found is None else f'{found[0]:.2f} {found[1]}')

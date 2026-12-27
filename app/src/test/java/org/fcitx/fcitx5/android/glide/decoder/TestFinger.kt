@@ -8,7 +8,10 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideThumb
 import java.util.Random
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 /** Draws traces over a QWERTY keyboard, precisely or with some noise */
 object TestFinger {
@@ -36,8 +39,12 @@ object TestFinger {
     /**
      * Straight lines between the keys, with a stop at each of them; a repeated key makes the stop longer
      * @param noise standard deviation of the distance to the keys, in key widths
+     * @param detourAt number of the key where the finger makes a [detour]: points in key widths from there, one per event
      */
-    fun draw(keys: String, noise: Float = 0f, random: Random = Random(1)): GlidePath {
+    fun draw(
+        keys: String, noise: Float = 0f, random: Random = Random(1),
+        detourAt: Int = -1, detour: List<Pair<Float, Float>> = emptyList()
+    ): GlidePath {
         val points = ArrayList<Triple<Float, Float, Int>>()
         var time = 0
         var x = 0f
@@ -64,9 +71,23 @@ object TestFinger {
             }
             x = toX
             y = toY
+            if (i == detourAt) for ((dx, dy) in detour) {
+                time += EVENT_MS
+                points += Triple(x + dx * KEY_WIDTH, y + dy * KEY_WIDTH, time)
+            }
         }
         return path(points)
     }
+
+    /** A detour: once around, back to where it began */
+    fun circle(radius: Float, steps: Int = 18) = (1..steps).map {
+        val angle = 2 * PI.toFloat() * it / steps
+        radius * (1 - cos(angle)) to radius * sin(angle)
+    }
+
+    /** A detour: straight away from the key and back */
+    fun outAndBack(dx: Float, dy: Float, steps: Int = 8) =
+        ((1..steps) + (steps - 1 downTo 0)).map { dx * it / steps to dy * it / steps }
 
     fun path(points: List<Triple<Float, Float, Int>>) = GlidePath(
         FloatArray(points.size) { points[it].first },

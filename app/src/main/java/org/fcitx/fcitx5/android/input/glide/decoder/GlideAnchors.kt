@@ -30,6 +30,10 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
     /** Cost of the trace between two anchors, index is from * [COUNT] + to */
     val transition = FloatArray(COUNT * COUNT)
 
+    /** Cost of hitting the key of an anchor a second time, and once more after that */
+    val stay = FloatArray(COUNT)
+    val stayAgain = FloatArray(COUNT)
+
     /** Bit set of the letters with at least one anchor, and of those the trace may start with */
     var letters = 0
         private set
@@ -54,6 +58,20 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
         slots.fill(0)
         for (letter in 0 until GlideModel.LETTERS) findAnchors(trace, letter)
         sortByPoint()
+        for (i in 0 until used) {
+            val slot = order[i]
+            val normalDwell = parameters.normalDwell + when (slot % SLOTS) {
+                0 -> parameters.normalDwellStart
+                SLOTS - 1 -> parameters.normalDwellEnd
+                else -> 0f
+            }
+            stay[slot] = parameters.stayCost - max(
+                parameters.repeatEvidence(trace, point[slot], normalDwell, profile), 0f
+            )
+            stayAgain[slot] = parameters.stayCost - parameters.roundEvidence(
+                max(trace.turnedAround(point[slot]), trace.turned(point[slot], trace.nearUntil[point[slot]]))
+            )
+        }
         fillTransitions(trace)
         fillRemaining()
     }
@@ -176,6 +194,10 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
         val dx = trace.x[b] - trace.x[a]
         val dy = trace.y[b] - trace.y[a]
         val length = sqrt(dx * dx + dy * dy)
+        // away from the key and back
+        if (from / SLOTS == to / SLOTS && trace.nearUntil[a] >= b) {
+            return parameters.stayCost + parameters.excursionCost + 1.5f
+        }
         val sigma = parameters.bendSigma + parameters.bendSigmaPerWidth * length
         return trace.bend(a, b) / (2 * sigma * sigma) * (1 + parameters.searchBendWeight * (b - a) * trace.step) +
                 parameters.stopCost * trace.stopsBetween(a, b)

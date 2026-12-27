@@ -6,6 +6,7 @@
 """Builds glide_flypy.bin from the dictionaries of rime-wanxiang and the word list of jieba, see README.md"""
 import argparse
 import collections
+import csv
 import io
 import json
 import math
@@ -32,14 +33,31 @@ LONG_SHARE = 0.005
 # weight in the dictionary was lowered to steer the candidate order of Rime
 JIEBA_SHARE = {1: 0.35, 2: 0.35, 3: 0.2, 4: 0.2}
 # Both are closer to written than to spoken language. The rest of P comes from counts in conversations: dialogues have a
-# few topics only, subtitles have all of them, but there phrases like 不知道 are not counted as such
-DIALOGUE_SHARE = {1: 0.15, 2: 0.18, 3: 0.15, 4: 0.15}
-SUBTITLE_SHARE = {1: 0.6, 2: 0.4, 3: 0.1, 4: 0.1}
+# few topics only, subtitles have all of them, but there phrases like 不知道 are not counted as such. What people say in
+# TV dramas is closest to messages
+DIALOGUE_SHARE = {1: 0.15, 2: 0.1, 3: 0.1, 4: 0.1}
+SUBTITLE_SHARE = {1: 0.4, 2: 0.5, 3: 0.15, 4: 0.15}
+DRAMA_SHARE = {1: 0.45, 2: 0.3, 3: 0.3, 4: 0.3}
 # A stroke with several words costs this much more per additional word (used for pruning only)
 WORD_PENALTY = 2.0
 
 BIGRAM_PRIOR = 1e-3
 BIGRAM_POWER = 0.8
+
+# How often words with 1, 2, ... characters come next in running text, relative to LENGTH_SHARE: ln of a factor for one
+# character, and for every further one. GlideParameters.nextWordCost and nextSyllableCost are the counterpart
+RUNNING_FACTOR = 0.55
+RUNNING_FACTOR_PER_CHARACTER = -0.5
+# P(word | word before it) = max(count - PAIR_DISCOUNT, 0) / (count of the word before + PAIR_PRIOR) + the rest of P for
+# the lower order: PHRASE_SHARE from pairs of words inside of dictionary entries, otherwise P(word)
+PAIR_DISCOUNT = 0.9
+PAIR_PRIOR = 5
+PHRASE_SHARE = 0.17
+# Observations that the average share of words at the end of a clause counts for
+END_PRIOR = 5
+# Weight of that share, the same as GlideParameters.endWeight
+END_WEIGHT = 0.35
+MAX_NEXT = 0xffff
 
 TONES = {c: base for base, chars in {
     'a': 'āáǎà', 'e': 'ēéěè', 'i': 'īíǐì', 'o': 'ōóǒò', 'u': 'ūúǔù', 'v': 'üǖǘǚǜ', 'n': 'ńňǹ', 'm': 'ḿ'
@@ -171,6 +189,13 @@ def read_dialogues(path):
                     yield message.get('message') or message['content']
 
 
+def read_drama(path):
+    """yields all utterances of CPED, path is the directory with its data"""
+    for name, lines in open_text(path, ['train_split.csv', 'valid_split.csv', 'test_split.csv']):
+        for row in csv.DictReader(lines):
+            yield row['Utterance']
+
+
 def segment(text, jieba, log_total):
     """most likely words, the same as jieba.cut(text, HMM=False)"""
     n = len(text)
@@ -188,23 +213,69 @@ def segment(text, jieba, log_total):
 def count_units(messages, words, jieba, max_length=5):
     """
     How often each of the words is found between two word boundaries. People may well glide a phrase like 不知道 at once,
-    which is an entry of the dictionary, but not a word for jieba
+    which is an entry of the dictionary, but not a word for jieba. It counts less if its last word is one that people
+    seldom stop at: 不跟
+
+    :return: {text: count}, {(word for jieba, text that follows it): count},
+        {word for jieba: count if anything follows}, {word for jieba: count if nothing follows}
     """
     known = {text for text, _ in words}
     log_total = math.log(sum(jieba.values()))
     counts = collections.Counter()
+    pairs = collections.Counter()
+    followed = collections.Counter()
+    ended = collections.Counter()
+    phrases = collections.Counter()
     for clause, repeated in collections.Counter(
             clause for message in messages for clause in re.findall('[\u4e00-\u9fff]+', message)).items():
         parts = list(segment(clause, jieba, log_total))
+        ended[parts[-1]] += repeated
         for i in range(len(parts)):
             text = ''
+            if i:
+                followed[parts[i - 1]] += repeated
             for part in parts[i:]:
                 text += part
                 if len(text) > max_length:
                     break
                 if text in known:
-                    counts[text] += repeated
-    return counts
+                    if text == part:
+                        counts[text] += repeated
+                    else:
+                        phrases[text, part] += repeated
+                    if i:
+                        pairs[parts[i - 1], text] += repeated
+    share = sum(ended.values()) / (sum(ended.values()) + sum(followed.values()))
+    for (text, last), count in phrases.items():
+        counts[text] += count * (share_of_ends(ended[last], followed[last], share) / share) ** END_WEIGHT
+    return counts, pairs, followed, ended
+
+
+def share_of_ends(ended, followed, average):
+    """how often nothing follows a word that was counted so many times at the end and before others"""
+    return (ended + END_PRIOR * average) / (ended + followed + END_PRIOR)
+
+
+def phrase_pairs(words, jieba, max_length=5):
+    """The same pairs as in count_units() inside of the entries of the dictionary, with their weight"""
+    weights = collections.Counter()
+    for (text, _), weight in words.items():
+        weights[text] += weight
+    log_total = math.log(sum(jieba.values()))
+    pairs = collections.Counter()
+    for text, weight in weights.items():
+        if not 2 <= len(text) <= max_length:
+            continue
+        parts = list(segment(text, jieba, log_total))
+        start = 0
+        for i in range(1, len(parts)):
+            start += len(parts[i - 1])
+            following = ''
+            for part in parts[i:]:
+                following += part
+                if following in weights:
+                    pairs[parts[i - 1], following] += weight
+    return pairs
 
 
 def probabilities(words, jieba, conversations=()):
@@ -307,6 +378,74 @@ def bigram_ratio(phrases, probability, syllables, first):
     return ratio / (ratio * first).sum(1, keepdims=True)
 
 
+def word_pairs(spoken, followed, ended, phrases, probability, codes, max_pairs):
+    """
+    :param spoken: pairs of words in conversations and their count, see count_units()
+    :param phrases: pairs of words in the dictionary and their weight
+    :return: {previous code: (cost of all words without own entry, cost of nothing after it, cost of anything after it,
+        {code: cost})}. Costs are added to the one in codes
+    """
+    reading = {}
+    for (text, keys), p in probability.items():
+        if keys in codes and (text not in reading or (-p, keys) < reading[text]):
+            reading[text] = (-p, keys)
+
+    def by_code(pairs):
+        rows = collections.defaultdict(collections.Counter)
+        for (previous, text), count in pairs.items():
+            if previous in reading and text in reading:
+                rows[reading[previous][1]][reading[text][1]] += count
+        return rows
+
+    spoken = by_code(spoken)
+    phrases = by_code(phrases)
+    def count_by_code(counts):
+        result = collections.Counter()
+        for text, count in counts.items():
+            if text in reading:
+                result[reading[text][1]] += count
+        return result
+
+    total = count_by_code(followed)
+    ends = count_by_code(ended)
+    average = sum(ends.values()) / (sum(ends.values()) + sum(total.values()))
+    ranked = []
+    rest = {}
+    for previous in sorted(spoken.keys() | phrases.keys()):
+        row = spoken.get(previous, {})
+        phrase_row = phrases.get(previous, {})
+        phrase_total = sum(phrase_row.values())
+        share = PHRASE_SHARE if phrase_total else 0.0
+        lower = min((PAIR_DISCOUNT * len(row) + PAIR_PRIOR) / (total[previous] + PAIR_PRIOR), 1.0)
+        rest[previous] = -math.log(lower * (1 - share))
+        for keys in sorted(row.keys() | phrase_row.keys()):
+            running = math.exp(-codes[keys][0] + RUNNING_FACTOR + RUNNING_FACTOR_PER_CHARACTER * (len(keys) // 2 - 1))
+            p = lower * (1 - share) * running
+            if share:
+                p += lower * share * phrase_row.get(keys, 0.0) / phrase_total
+            p += max(row.get(keys, 0) - PAIR_DISCOUNT, 0.0) / (total[previous] + PAIR_PRIOR)
+            cost = -math.log(p / running)
+            if cost < rest[previous]:
+                ranked.append((-math.exp(-codes[previous][0]) * p * (rest[previous] - cost), previous, keys, cost))
+    ranked.sort()
+    result = {}
+    following = set()
+    count = 0
+    for _, previous, keys, cost in ranked:
+        if count == max_pairs:
+            break
+        if keys not in following:
+            if len(following) == MAX_NEXT:
+                continue
+            following.add(keys)
+        if previous not in result:
+            p = share_of_ends(ends[previous], total[previous], average)
+            result[previous] = (rest[previous], -math.log(p / average), -math.log((1 - p) / (1 - average)), {})
+        result[previous][-1][keys] = cost
+        count += 1
+    return result
+
+
 def aux_entries(aux, syllables, min_weight=5.0):
     """Square root, because aux codes are typed when the wanted character is not the first candidate"""
     grouped = collections.defaultdict(lambda: collections.defaultdict(list))
@@ -319,15 +458,19 @@ def aux_entries(aux, syllables, min_weight=5.0):
             yield syllable, code, -math.log(-sum(w for w, _ in chars) / total), min(chars)[1]
 
 
-def build(wanxiang, jieba, dialogues, subtitles, path, count):
+def build(wanxiang, jieba, dialogues, subtitles, drama, path, count, max_pairs):
     words, aux, phrases = read_wanxiang(wanxiang)
     jieba = read_jieba(jieba)
     conversations = []
     if dialogues:
         messages = (message for directory in dialogues for message in read_dialogues(directory))
-        conversations.append((count_units(messages, words, jieba), DIALOGUE_SHARE))
+        conversations.append((count_units(messages, words, jieba)[0], DIALOGUE_SHARE))
     if subtitles:
         conversations.append((read_frequency_words(subtitles), SUBTITLE_SHARE))
+    pairs, followed, ended = {}, {}, {}
+    if drama:
+        counts, pairs, followed, ended = count_units(read_drama(drama), words, jieba)
+        conversations.append((counts, DRAMA_SHARE))
     probability = probabilities(words, jieba, conversations)
     codes = prune(merge_codes(probability), count)
     syllables = sorted({k[i:i + 2] for k in codes for i in range(0, len(k), 2)} | {k[1][i:i + 2] for k in phrases
@@ -337,15 +480,17 @@ def build(wanxiang, jieba, dialogues, subtitles, path, count):
     for keys, (cost, _) in codes.items():
         first[index[keys[:2]]] += math.exp(-cost)
     ratio = bigram_ratio(phrases, probability, syllables, first / first.sum())
+    pairs = word_pairs(pairs, followed, ended, phrase_pairs(words, jieba), probability, codes, max_pairs)
     size = write_model(path + '.tmp', [(k, c, t) for k, (c, t) in codes.items()], syllables, -np.log(ratio),
-                       aux_entries(aux, set(syllables)))
+                       aux_entries(aux, set(syllables)), pairs)
     os.replace(path + '.tmp', path)
     model = Model(path)
     with open(path, 'rb') as f:
         deflated = len(zlib.compress(f.read(), 9))
     lengths = collections.Counter(len(k) // 2 for k in codes)
     print(f'{size} bytes, {deflated} deflated, {len(model.child_mask)} nodes, {len(codes)} codes '
-          f'{dict(sorted(lengths.items()))}, {len(syllables)} syllables, {len(model.aux_a)} aux codes')
+          f'{dict(sorted(lengths.items()))}, {len(syllables)} syllables, {len(model.aux_a)} aux codes, '
+          f'{len(model.pair_next)} pairs of {len(model.context)} and {len(model.next)} words')
 
 
 def main():
@@ -355,9 +500,11 @@ def main():
     parser.add_argument('output')
     parser.add_argument('--dialogues', nargs='*', default=[], help='data directories of KdConv and CrossWOZ')
     parser.add_argument('--subtitles', help='zh_cn_full.txt of FrequencyWords 2018')
+    parser.add_argument('--drama', help='data directory of CPED')
     parser.add_argument('--count', type=int, default=700000, help='number of codes')
+    parser.add_argument('--pairs', type=int, default=400000, help='number of pairs of words')
     args = parser.parse_args()
-    build(args.wanxiang, args.jieba, args.dialogues, args.subtitles, args.output, args.count)
+    build(args.wanxiang, args.jieba, args.dialogues, args.subtitles, args.drama, args.output, args.count, args.pairs)
 
 
 if __name__ == '__main__':

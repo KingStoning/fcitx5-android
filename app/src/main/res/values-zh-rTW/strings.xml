@@ -367,7 +367,7 @@
     <string name="glide_recognize_aux">識別輔助碼</string>
     <string name="glide_recognize_aux_summary">繼續滑到末字的輔助碼上，可以縮小候選範圍。滑向輔助碼前稍停約半秒，識別更準</string>
     <string name="glide_about">使用說明</string>
-    <string name="glide_about_summary">僅支援小鶴雙拼，且需使用 Rime 輸入法；英文模式和密碼欄中不生效。\n\n生效期間，在字母鍵上下滑或上滑不再輸入符號，長按仍可輸入。\n\n識別全部在本機完成，不會儲存或上傳任何輸入內容。</string>
+    <string name="glide_about_summary">僅支援小鶴雙拼，且需使用 Rime 輸入法；英文模式和密碼欄中不生效。\n\n同一個鍵要連按兩次時（如「分」ff、「吃」ii），在該鍵上畫一個小圈，或滑出約半個鍵再滑回來。長句分幾筆滑更準。\n\n生效期間，在字母鍵上下滑或上滑不再輸入符號，長按仍可輸入。\n\n識別全部在本機完成，不會儲存或上傳任何輸入內容。</string>
     <string name="glide_scheme">Rime 方案</string>
     <string name="glide_scheme_checking">正在檢查…</string>
     <string name="glide_scheme_flypy_direct">小鶴雙拼，直接輔助</string>

@@ -372,7 +372,7 @@
     <string name="glide_recognize_aux">Recognize auxiliary codes</string>
     <string name="glide_recognize_aux_summary">Sliding on to the auxiliary codes of the last character narrows down the candidates. Works best with a short rest (about half a second) before them</string>
     <string name="glide_about">About glide typing</string>
-    <string name="glide_about_summary">Only works with Rime and the Xiaohe (flypy) double pinyin scheme, not in ASCII mode and not in password fields.\n\nWhile it is active, swiping down or up on a letter key no longer enters its symbol; long pressing the key still does.\n\nEverything is recognized on this device, and nothing you type is stored or sent.</string>
+    <string name="glide_about_summary">Only works with Rime and the Xiaohe (flypy) double pinyin scheme, not in ASCII mode and not in password fields.\n\nWhen a key comes twice in a row, draw a small circle on it, or move out by half a key and back. Long sentences work best in several glides.\n\nWhile it is active, swiping down or up on a letter key no longer enters its symbol; long pressing the key still does.\n\nEverything is recognized on this device, and nothing you type is stored or sent.</string>
     <string name="glide_scheme">Rime schema</string>
     <string name="glide_scheme_checking">Checking…</string>
     <string name="glide_scheme_flypy_direct">Xiaohe double pinyin, direct auxiliary codes</string>

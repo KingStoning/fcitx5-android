@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.input.glide.decoder
 
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.ln
@@ -41,14 +42,32 @@ internal class GlideTrace {
     /** Change of direction at each point, 0 (straight) to pi (back where it came from) */
     val turn = FloatArray(MAX_POINTS)
 
+    /** Total change of direction up to each point, whether to the left or to the right */
+    private val turned = FloatArray(MAX_POINTS)
+
     /** How much slower than on both sides the finger was: 0 (not at all) to 1 (by [CLEAR_SLOWDOWN] or more) */
     val slowdown = FloatArray(MAX_POINTS)
 
     /** Total strength (0 to 1 each) of the places before each point where the finger clearly slowed down */
     private val stops = FloatArray(MAX_POINTS + 1)
 
-    /** ln of the time spent near each point, relative to the average time per key width of the whole trace */
+    /** ln of the time spent near each point, relative to the time per key width in the rest of the trace */
     val dwell = FloatArray(MAX_POINTS)
+
+    /** Which small circle or wiggle each point belongs to, -1 if to none */
+    private val circleAt = IntArray(MAX_POINTS)
+
+    // The first and the last points of these circles
+    private val circleStart = IntArray(MAX_CIRCLES)
+    private val circleEnd = IntArray(MAX_CIRCLES)
+    var circleCount = 0
+        private set
+
+    /** By how much more the finger turned there than usual at a key, in radians */
+    val circleTurn = FloatArray(MAX_CIRCLES)
+
+    /** How round the way was: 0 (like the way to a key and back) to 1 (like a circle) */
+    val circleRound = FloatArray(MAX_CIRCLES)
 
     /** The time spent near each point in ms */
     private val rest = FloatArray(MAX_POINTS)
@@ -57,10 +76,16 @@ internal class GlideTrace {
     var lnSpeed = 0f
         private set
 
+    /** The last point up to which the finger was never further away from each point than [EXCURSION_SIZE] */
+    val nearUntil = IntArray(MAX_POINTS)
+
     /** When the finger arrived at each point */
     private val time = FloatArray(MAX_POINTS)
     private val speed = FloatArray(MAX_POINTS)
     private val peak = FloatArray(MAX_POINTS)
+
+    /** Twice the area between the way up to each point and the origin, see [roundness] */
+    private val sweep = DoubleArray(MAX_POINTS)
 
     // Sums over all points before an index, see bend()
     private val sumX = DoubleArray(MAX_POINTS + 1)
@@ -83,6 +108,7 @@ internal class GlideTrace {
         loadPoints(path, layout)
         if (rawSize == 0) return false
         resample()
+        findCircles()
         measureDirection()
         measureSpeed()
         measureDwell()
@@ -145,6 +171,8 @@ internal class GlideTrace {
         x[0] = rawX[0]
         y[0] = rawY[0]
         time[0] = arrival[0]
+        sweep[0] = 0.0
+        var swept = 0.0
         var next = 1
         var before = 0f
         for (i in 1 until rawSize) {
@@ -154,17 +182,32 @@ internal class GlideTrace {
                 x[next] = rawX[i - 1] + (rawX[i] - rawX[i - 1]) * part
                 y[next] = rawY[i - 1] + (rawY[i] - rawY[i - 1]) * part
                 time[next] = departure[i - 1] + (arrival[i] - departure[i - 1]) * part
+                sweep[next] = swept + cross(rawX[i - 1], rawY[i - 1], x[next], y[next])
                 next++
             }
             before += piece
+            swept += cross(rawX[i - 1], rawY[i - 1], rawX[i], rawY[i])
         }
         while (next <= intervals) {
             // the last point, and points that are missing because of rounding errors
             x[next] = rawX[rawSize - 1]
             y[next] = rawY[rawSize - 1]
             time[next] = departure[rawSize - 1]
+            sweep[next] = swept
             next++
         }
+    }
+
+    private fun cross(ax: Float, ay: Float, bx: Float, by: Float) = ax.toDouble() * by - ay.toDouble() * bx
+
+    /**
+     * How round the way between two points close to each other is: the area in it, compared with that of a circle of
+     * the same length. 1 is a circle, 0.8 a square, 0 out and back
+     */
+    private fun roundness(from: Int, to: Int): Float {
+        val length = (to - from) * step + sqrt(squareDistance(from, to))
+        val area = abs(sweep[to] - sweep[from] + cross(x[to], y[to], x[from], y[from])).toFloat() / 2
+        return if (area < MIN_CIRCLE_AREA) 0f else 4 * PI.toFloat() * area / (length * length)
     }
 
     private fun distance(i: Int, j: Int): Float {
@@ -173,18 +216,141 @@ internal class GlideTrace {
         return sqrt(dx * dx + dy * dy)
     }
 
+    /** Looks for small circles and wiggles: people do that on a key they mean twice, sometimes on a corner */
+    private fun findCircles() {
+        circleAt.fill(-1, 0, size)
+        circleCount = 0
+        turned[0] = 0f
+        for (i in 1 until size) {
+            turned[i] = turned[i - 1] + if (i in 2 until size - 2) angle(i, 2) / 2 else {
+                // the same as far as possible: most of the turn at the second point is not in the next sum
+                if (i == size - 1 || size < 4) 0f else {
+                    0.75f * angle(i, 1) + 0.25f * angle(if (i == 1) 2 else i - 1, 1)
+                }
+            }
+        }
+        val last = size - 1
+        val longest = (CIRCLE_LENGTH / step).coerceAtMost(MAX_POINTS.toFloat()).toInt()
+        var i = 0
+        while (i < last && circleCount < MAX_CIRCLES) {
+            val limit = min(i + longest, last)
+            val end = if (turned(i, limit) > CIRCLE_TURN) endOfCircle(i, limit) else -1
+            if (end > 0) {
+                // one more round, or a new circle
+                if (circleCount > 0 && i - circleEnd[circleCount - 1] <= CIRCLE_REACH) i = circleStart[--circleCount]
+                addCircle(i, end, turned(i, end) - USUAL_TURN, 0f)
+                i = end
+            }
+            i++
+        }
+        findRoundCircles()
+    }
+
+    /** Like [findCircles], but by the shape: near the ends it's not known how much the finger turned */
+    private fun findRoundCircles() {
+        if ((size - 1) * step < MIN_CIRCLE_LENGTH) return
+        val shortest = max((MIN_CIRCLE_LENGTH / step).roundToInt(), 3)
+        val longest = (MAX_CIRCLE_LENGTH / step).toInt()
+        var start = 0
+        var end = -1
+        var best = MIN_ROUNDNESS
+        for (i in 0 until size) {
+            if (end in 0 until i) {
+                addRoundCircle(start, end, best)
+                end = -1
+                best = MIN_ROUNDNESS
+            }
+            for (j in i + shortest..min(i + longest, size - 1)) {
+                if (squareDistance(i, j) >= CIRCLE_GAP * CIRCLE_GAP) continue
+                val roundness = roundness(i, j)
+                if (roundness > best) {
+                    best = roundness
+                    start = i
+                    end = j
+                }
+            }
+        }
+        if (end >= 0) addRoundCircle(start, end, best)
+    }
+
+    private fun addRoundCircle(start: Int, end: Int, roundness: Float) {
+        val round = min((roundness - MIN_ROUNDNESS) / (CLEAR_ROUNDNESS - MIN_ROUNDNESS), 1f)
+        var isKnown = false
+        for (c in 0 until circleCount) {
+            if (circleStart[c] > end || circleEnd[c] < start) continue
+            circleRound[c] = max(circleRound[c], round)
+            isKnown = true
+        }
+        if (!isKnown) addCircle(start, end, 0f, round)
+    }
+
+    /** It's only roughly known which point of the trace belongs to the key, so some more are marked */
+    private fun addCircle(start: Int, end: Int, turn: Float, round: Float) {
+        if (circleCount == MAX_CIRCLES) return
+        circleStart[circleCount] = start
+        circleEnd[circleCount] = end
+        circleTurn[circleCount] = turn
+        circleRound[circleCount] = round
+        for (i in max(start - CIRCLE_REACH, 0)..min(end + CIRCLE_REACH, size - 1)) circleAt[i] = circleCount
+        circleCount++
+    }
+
+    /** Total change of direction between two points, in radians */
+    fun turned(from: Int, to: Int) = turned[to] - turned[from]
+
+    /** The same in the circle around a point, 0 if there is none */
+    fun turnedAround(point: Int) = circleAt[point].let { if (it < 0) 0f else turned(circleStart[it], circleEnd[it]) }
+
+    /** @return the circle that both points belong to, or -1 */
+    fun circleAt(from: Int, to: Int = from) = if (circleAt[from] == circleAt[to]) circleAt[from] else -1
+
+    /** Whether the trace starts or ends in this circle */
+    fun isCircleAtEnd(circle: Int) = circleStart[circle] <= CIRCLE_REACH || circleEnd[circle] >= size - 1 - CIRCLE_REACH
+
+    /** @return the last point of a circle (or several) that begins at point [start], or -1. */
+    private fun endOfCircle(start: Int, limit: Int): Int {
+        val last = size - 1
+        var end = -1
+        var left = x[start]
+        var right = left
+        var top = y[start]
+        var bottom = top
+        for (i in start + 1..limit) {
+            left = min(left, x[i])
+            right = max(right, x[i])
+            top = min(top, y[i])
+            bottom = max(bottom, y[i])
+            if (max(right - left, bottom - top) > CIRCLE_SIZE) break
+            if (turned(start, i) <= CIRCLE_TURN) continue
+            if (squareDistance(start, i) < CIRCLE_GAP * CIRCLE_GAP) end = i
+        }
+        if (end < 0) return -1
+        // the end of the last round
+        var rest = end
+        while (rest < last && squareDistance(end, rest + 1) < CIRCLE_SIZE * CIRCLE_SIZE) rest++
+        return if (rest == last) last else end
+    }
+
+    private fun squareDistance(i: Int, j: Int): Float {
+        val dx = x[j] - x[i]
+        val dy = y[j] - y[i]
+        return dx * dx + dy * dy
+    }
+
+    /** Change of direction at point [i], 0 to pi */
+    private fun angle(i: Int, reach: Int): Float {
+        val ax = x[i] - x[i - reach]
+        val ay = y[i] - y[i - reach]
+        val bx = x[i + reach] - x[i]
+        val by = y[i + reach] - y[i]
+        val norm = sqrt((ax * ax + ay * ay) * (bx * bx + by * by))
+        return if (norm > 0f) acos(((ax * bx + ay * by) / norm).coerceIn(-1f, 1f)) else 0f
+    }
+
     private fun measureDirection() {
         turn[0] = 0f
         turn[size - 1] = 0f
-        for (i in 1 until size - 1) {
-            val reach = minOf(TURN_REACH, i, size - 1 - i)
-            val ax = x[i] - x[i - reach]
-            val ay = y[i] - y[i - reach]
-            val bx = x[i + reach] - x[i]
-            val by = y[i + reach] - y[i]
-            val norm = sqrt((ax * ax + ay * ay) * (bx * bx + by * by))
-            turn[i] = if (norm > 0f) acos(((ax * bx + ay * by) / norm).coerceIn(-1f, 1f)) else 0f
-        }
+        for (i in 1 until size - 1) turn[i] = angle(i, minOf(TURN_REACH, i, size - 1 - i))
     }
 
     private fun measureSpeed() {
@@ -223,6 +389,11 @@ internal class GlideTrace {
         val length = (size - 1) * step
         val pace = if (length > 0f) time[size - 1] / length else 0f
         lnSpeed = 0f
+        for (i in 0 until size) {
+            var to = i
+            while (to < size - 1 && isNear(i, to + 1, EXCURSION_SIZE)) to++
+            nearUntil[i] = to
+        }
         if (pace <= 0f) {
             dwell.fill(0f, 0, size)
             rest.fill(0f, 0, size)
@@ -232,19 +403,20 @@ internal class GlideTrace {
         lnSpeed = ln(AVERAGE_PACE / pace).coerceIn(-1f, 1f)
         for (i in 0 until size) {
             var from = i
-            while (from > 0 && isNear(i, from - 1)) from--
+            while (from > 0 && isNear(i, from - 1, REST_SIZE)) from--
             var to = i
-            while (to < size - 1 && isNear(i, to + 1)) to++
+            while (to < size - 1 && isNear(i, to + 1, REST_SIZE)) to++
             rest[i] = max(time[to] - time[from], MIN_DURATION)
-            dwell[i] = ln(rest[i] / pace)
+            while (from > 0 && isNear(i, from - 1, DWELL_SIZE)) from--
+            while (to < size - 1 && isNear(i, to + 1, DWELL_SIZE)) to++
+            val near = max(time[to] - time[from], MIN_DURATION)
+            // the pace elsewhere, more or less the usual one if there is not much of it
+            val paceElsewhere = (time[size - 1] - near + AVERAGE_PACE) / (length - (to - from) * step + 1)
+            dwell[i] = ln(near / paceElsewhere)
         }
     }
 
-    private fun isNear(i: Int, j: Int): Boolean {
-        val dx = x[j] - x[i]
-        val dy = y[j] - y[i]
-        return dx * dx + dy * dy < DWELL_REACH * DWELL_REACH
-    }
+    private fun isNear(i: Int, j: Int, distance: Float) = squareDistance(i, j) < distance * distance
 
     /** The longest time in ms that the finger rested at a point or close to it */
     fun restNear(point: Int): Float {
@@ -314,8 +486,46 @@ internal class GlideTrace {
         /** Steps to both sides in which the finger must have been faster to count as slow-down */
         private const val PEAK_REACH = 9
 
-        /** Radius in which time counts as spent near a point, in key widths */
-        private const val DWELL_REACH = 0.4f
+        /** Radius in which time counts for [rest] and [dwell], in key widths */
+        private const val REST_SIZE = 0.4f
+        const val DWELL_SIZE = 0.8f
+
+        /** People also go a bit away from a key and back if they mean it twice, on small keys as far as the next one */
+        private const val EXCURSION_SIZE = 1.3f
+
+        /**
+         * A circle is not wider or higher than this, less than going to the next key and back, comes back this close to
+         * the point where it begins, and isn't longer than two or three rounds
+         */
+        private const val CIRCLE_SIZE = 0.7f
+        private const val CIRCLE_GAP = 0.3f
+        private const val CIRCLE_LENGTH = 5f
+
+        /**
+         * The finger changes its direction by at least this much in a circle (in radians). At other keys it's pi at
+         * most, unless the finger takes the long way round a corner. That happens in real strokes: of 1000 keys that
+         * are not repeated 13 have such a circle, 5 with more than 5 radians. But only 1 at the ends of a stroke,
+         * against 140 of those that are repeated
+         */
+        private const val CIRCLE_TURN = 4.2f
+        private const val USUAL_TURN = 3.9f
+
+        /** The same for circles found by their shape (one round), and the area below which it's noise */
+        private const val MIN_CIRCLE_LENGTH = 0.5f
+        private const val MAX_CIRCLE_LENGTH = 3.6f
+        private const val MIN_CIRCLE_AREA = 0.04f
+
+        /**
+         * In real strokes, 1 of 1000 keys that are not repeated has a circle with more than [CLEAR_ROUNDNESS] if the
+         * finger turned a lot there, too. That's also what the simulated ones reach
+         */
+        private const val MIN_ROUNDNESS = 0.68f
+        private const val CLEAR_ROUNDNESS = 0.8f
+
+        private const val MAX_CIRCLES = 16
+
+        /** Steps to both sides of a key where a circle still belongs to it */
+        private const val CIRCLE_REACH = 2
 
         /** Steps to both sides of a key where a rest still belongs to it */
         private const val REST_REACH = 4

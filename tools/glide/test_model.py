@@ -27,13 +27,14 @@ def round_trip():
     words = [('nihc', 5.0, '你好'), ('ni', 2.0, '你'), ('nihc', 6.0, '拟好'), ('a', 1.0, 'a'), ('zz', 99.0, '𠮷')]
     bigram = {('ni', 'hc'): -1.5, ('hc', 'ni'): 30.0}
     aux = [('ni', 'rx', 0.5, '你'), ('ni', 'r', 2.0, '伱'), ('hc', 'nz', 0.1, '好')]
+    pairs = {'nihc': (0.4, 1.2, -0.2, {'zz': -2.0, 'ni': 1.0}), 'ni': (0.8, 0.0, 0.0, {'zz': 0.0})}
     fd, path = tempfile.mkstemp()
     os.close(fd)
     try:
-        write_model(path, words, ['ni', 'hc'], bigram, aux)
+        write_model(path, words, ['ni', 'hc'], bigram, aux, pairs)
         with open(path, 'rb') as f:
             first = f.read()
-        write_model(path, words[::-1], ['hc', 'ni'], bigram, aux[::-1])
+        write_model(path, words[::-1], ['hc', 'ni'], bigram, aux[::-1], dict(sorted(pairs.items())))
         with open(path, 'rb') as f:
             assert f.read() == first, 'the order of the input changes the file'
         m = Model(path)
@@ -46,6 +47,14 @@ def round_trip():
         close(m.adjustment('ni', 'hc'), -1.5, m.cost_unit)
         close(m.adjustment('hc', 'ni'), 127 * m.cost_unit, m.cost_unit)
         assert [(c, t) for c, _, t in m.aux('ni')] == [('rx', '你'), ('r', '伱')]
+        for previous, following, cost, listed in (('nihc', 'zz', -2.0, True), ('nihc', 'ni', 1.0, True),
+                                                  ('nihc', 'a', 0.4, False), ('ni', 'ni', 0.8, False)):
+            close(m.pair(previous, following)[0], cost, m.cost_unit)
+            assert m.pair(previous, following)[1] == listed, (previous, following)
+        assert m.pair('zz', 'ni') is None
+        close(m.end('nihc')[0], 1.2, m.cost_unit)
+        close(m.end('nihc')[1], -0.2, m.cost_unit)
+        assert m.end('zz') is None
         # any other language: no syllables
         write_model(path, [('hello', 3.0, 'hello')])
         assert Model(path).lookup('hello')[1] == 'hello'
@@ -59,6 +68,11 @@ def shipped(path):
         assert m.lookup(keys)[1] == text, (keys, m.lookup(keys))
     for syllable, code, char in (('ni', 'rx', '你'), ('de', 'bu', '的'), ('ui', 'oz', '是')):
         assert min(m.aux(syllable), key=lambda e: e[1])[::2] == (code, char), syllable
+    for previous, following in (('ni', 'ii'), ('ii', 'le'), ('le', 'ma'), ('ui', 'ufme'), ('wo', 'zd'), ('vidc', 'le')):
+        cost, listed = m.pair(previous, following)
+        assert listed and cost < 0, (previous, following)
+    for last, others in (('le', 'zd'), ('ma', 'bu'), ('ba', 'gf')):
+        assert m.end(last)[0] < 0 < m.end(others)[0] and m.end(last)[1] > 0 > m.end(others)[1], (last, others)
     total = 0.0
     first = [0.0] * len(m.codes)
     for keys, cost, text in m.words():

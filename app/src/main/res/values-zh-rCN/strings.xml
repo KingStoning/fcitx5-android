@@ -372,7 +372,7 @@
     <string name="glide_recognize_aux">识别辅助码</string>
     <string name="glide_recognize_aux_summary">继续滑到末字的辅助码上，可以缩小候选范围。滑向辅助码前稍停约半秒，识别更准</string>
     <string name="glide_about">使用说明</string>
-    <string name="glide_about_summary">仅支持小鹤双拼，且需使用 Rime 输入法；英文模式和密码框中不生效。\n\n生效期间，在字母键上下滑或上滑不再输入符号，长按仍可输入。\n\n识别全部在本机完成，不会保存或上传任何输入内容。</string>
+    <string name="glide_about_summary">仅支持小鹤双拼，且需使用 Rime 输入法；英文模式和密码框中不生效。\n\n同一个键要连按两次时（如“分”ff、“吃”ii），在该键上画一个小圈，或滑出约半个键再滑回来。长句分几笔滑更准。\n\n生效期间，在字母键上下滑或上滑不再输入符号，长按仍可输入。\n\n识别全部在本机完成，不会保存或上传任何输入内容。</string>
     <string name="glide_scheme">Rime 方案</string>
     <string name="glide_scheme_checking">正在检查…</string>
     <string name="glide_scheme_flypy_direct">小鹤双拼，直接辅助</string>
