@@ -152,5 +152,20 @@ internal class GlideParameters {
     companion object {
         /** People touch a bit below the center of the keys, on average */
         const val TOUCH_OFFSET = 0.08f
+
+        /**
+         * For the thumb of the hand that holds the phone. Fitted to strokes of 203 people who swiped that way ("How We
+         * Swipe" by Leiva et al., MIT license) together with the traces for the other parameters: the accuracy varies
+         * more from trace to trace, depends less on the speed, and a bend says less. There's nothing about the position of the keys, on average these
+         * thumbs didn't miss those at the far side in another way. What's special about a person is in [GlideProfile].
+         */
+        fun forThumb() = GlideParameters().apply {
+            carefulScale = 0.69f
+            sloppyScale = 1.5f
+            speedExponent = 0.138f
+            matchBendSigma = 0.3f
+            bendFreedom = 0.02f
+            matchTurnCost = 0.84f
+        }
     }
 }

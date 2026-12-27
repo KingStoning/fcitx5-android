@@ -79,6 +79,9 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
 
     fun directionY(k: Int) = directionY[k]
 
+    /** 1 if the finger just passed through, 0 if it turned */
+    fun pass(k: Int) = pass[k]
+
     fun role(k: Int) = when (k) {
         0 -> GlideProfile.START
         keyCount - 1 -> GlideProfile.END
@@ -92,8 +95,8 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         for (letter in 0 until GlideModel.LETTERS) {
             var count = 0
             for (i in 0 until size) {
-                val dx = trace.x[i] - trace.keyX[letter]
-                val dy = trace.y[i] - trace.keyY[letter]
+                val dx = trace.x[i] - trace.keyX[letter] - trace.reach.shiftX[letter]
+                val dy = trace.y[i] - trace.keyY[letter] - trace.reach.shiftY[letter]
                 if (dx * dx + dy * dy < MAX_DISTANCE * MAX_DISTANCE) near[letter * size + count++] = i.toShort()
             }
             nearCount[letter] = count
@@ -190,8 +193,8 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         var cost = 0f
         keyCount = keys
         for (k in 0 until keys) {
-            meanX[k] = profile?.offsetX(role(k), key[k]) ?: 0f
-            meanY[k] = profile?.offsetY(role(k), key[k]) ?: GlideParameters.TOUCH_OFFSET
+            meanX[k] = (profile?.offsetX(role(k), key[k]) ?: 0f) + trace.reach.shiftX[key[k]]
+            meanY[k] = (profile?.offsetY(role(k), key[k]) ?: GlideParameters.TOUCH_OFFSET) + trace.reach.shiftY[key[k]]
             var sigma = parameters.matchViaSigma
             normalDwell[k] = parameters.normalDwell
             // unit vector of the longer axis, and how much longer it is

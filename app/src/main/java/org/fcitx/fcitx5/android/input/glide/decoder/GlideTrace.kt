@@ -25,6 +25,9 @@ internal class GlideTrace {
     val keyX = FloatArray(GlideModel.LETTERS)
     val keyY = FloatArray(GlideModel.LETTERS)
 
+    /** How far away they are for a thumb */
+    val reach = GlideReach()
+
     /** Number of points, at least 2 after a successful [load] */
     var size = 0
         private set
@@ -74,8 +77,9 @@ internal class GlideTrace {
     private var rawSize = 0
 
     /** @return false if there is nothing to decode */
-    fun load(path: GlidePath, layout: GlideLayout): Boolean {
+    fun load(path: GlidePath, layout: GlideLayout, thumb: GlideThumb? = null, pull: Float = 0f): Boolean {
         if (!loadKeys(layout)) return false
+        reach.load(thumb, pull, layout, unit, keyX, keyY)
         loadPoints(path, layout)
         if (rawSize == 0) return false
         resample()

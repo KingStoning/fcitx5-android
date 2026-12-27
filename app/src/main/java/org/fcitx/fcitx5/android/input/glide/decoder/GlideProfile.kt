@@ -48,6 +48,9 @@ class GlideProfile {
     private val alongStart = Average(0f, ALONG_PRIOR, ALONG_MEMORY, MAX_STEP)
     private val alongEnd = Average(0f, ALONG_PRIOR, ALONG_MEMORY, MAX_STEP)
 
+    /** How far a thumb falls short of far keys, in addition to the above. See [GlideReach] */
+    private val farPull = Average(0f, PULL_PRIOR, PULL_MEMORY, MAX_PULL_STEP)
+
     /** Mean square error of the user compared with that of an average person */
     private val variance = Average(1f, VARIANCE_PRIOR, VARIANCE_MEMORY, MAX_VARIANCE_STEP)
 
@@ -65,6 +68,8 @@ class GlideProfile {
     internal val startAlong get() = alongStart.value
     internal val endAlong get() = alongEnd.value
 
+    internal val pull get() = farPull.value
+
     /** ln of the size of the errors compared with an average person */
     internal val lnScale get() = (ln(variance.value) / 2).coerceIn(-MAX_LN_SCALE, MAX_LN_SCALE)
 
@@ -75,8 +80,12 @@ class GlideProfile {
      * Learns from a trace whose [keys] (see [GlideResult.keys]) were accepted.
      * @param confirmed the user has picked them from the alternatives
      * @param probability of the result as [GlideResult.probability], doubtful results are ignored unless [confirmed]
+     * @param thumb as [GlideDecoder.thumb] when the trace was decoded
      */
-    fun observe(path: GlidePath, layout: GlideLayout, keys: String, confirmed: Boolean, probability: Float) {
+    fun observe(
+        path: GlidePath, layout: GlideLayout, keys: String, confirmed: Boolean, probability: Float,
+        thumb: GlideThumb? = null
+    ) {
         val weight = if (confirmed) 1f else probability
         if (!(weight >= MIN_PROBABILITY) || keys.isEmpty() || keys.length > letters.size) return
         for (i in keys.indices) {
@@ -84,7 +93,8 @@ class GlideProfile {
             if (letter !in 0 until GlideModel.LETTERS) return
             letters[i] = letter.toByte()
         }
-        if (!trace.load(path, layout)) return
+        if (!trace.load(path, layout, thumb, pull)) return
+        // always with the same parameters, also for thumbs: they are the scale for the errors
         matcher.load(trace, this)
         if (matcher.cost(letters, keys.length) == Float.MAX_VALUE) return
         // a trace that is far from these keys has other reasons than habits
@@ -93,8 +103,9 @@ class GlideProfile {
         for (k in 0 until matcher.keyCount) {
             val letter = matcher.key(k)
             val role = matcher.role(k)
-            var dx = trace.x[matcher.point(k)] - trace.keyX[letter]
-            var dy = trace.y[matcher.point(k)] - trace.keyY[letter]
+            var dx = trace.x[matcher.point(k)] - trace.keyX[letter] - trace.reach.shiftX[letter]
+            var dy = trace.y[matcher.point(k)] - trace.keyY[letter] - trace.reach.shiftY[letter]
+            learnPull(k, dx, dy, weight)
             if (role != MIDDLE) {
                 val along = if (role == START) alongStart else alongEnd
                 val next = if (role == START) 1 else k
@@ -119,13 +130,44 @@ class GlideProfile {
         if (count < Int.MAX_VALUE) count++
     }
 
+    /** @param dx distance of the finger from the place where it was expected with the current [pull] */
+    private fun learnPull(k: Int, dx: Float, dy: Float, weight: Float) {
+        val letter = matcher.key(k)
+        val x = trace.reach.pullX[letter]
+        val y = trace.reach.pullY[letter]
+        val role = matcher.role(k)
+        val along = if (role == START) startAlong else if (role == END) endAlong else 0f
+        val next = if (role == START) 1 else k
+        val ux = matcher.directionX(next)
+        val uy = matcher.directionY(next)
+        // where the finger just passes a key, it can't be seen what it aimed at in the direction of movement
+        val hidden = matcher.pass(k) * (x * ux + y * uy)
+        val visibleX = x - hidden * ux
+        val visibleY = y - hidden * uy
+        val evidence = visibleX * x + visibleY * y
+        if (evidence < MIN_PULL * MIN_PULL) return
+        val ex = dx - offsetX(role, letter) - along * ux
+        val ey = dy - offsetY(role, letter) - along * uy
+        farPull.add(pull + (visibleX * ex + visibleY * ey) / evidence, weight * evidence)
+    }
+
     private fun averages() = listOf(*roleX, *roleY, *keyX, *keyY, variance, alongStart, alongEnd)
+
+    /** Those with small numbers, which are stored more precisely */
+    private fun fineAverages() = listOf(auxRate, farPull)
+
+    /**
+     * A copy to start with for the thumb of the hand that holds the phone, whose habits are learned separately
+     * from then on
+     */
+    fun forThumb(): GlideProfile = decode(encode()).also { it.count = 0 }
 
     /** One line of text for [decode] */
     fun encode(): String {
-        val numbers = averages().flatMap { listOf((it.value * SCALE).roundToInt(), (it.weight * SCALE).roundToInt()) }
-        val aux = listOf((auxRate.value * AUX_SCALE).roundToInt(), (auxRate.weight * SCALE).roundToInt())
-        return (listOf(VERSION, count) + numbers + aux).joinToString(",")
+        fun numbers(averages: List<Average>, scale: Float) =
+            averages.flatMap { listOf((it.value * scale).roundToInt(), (it.weight * SCALE).roundToInt()) }
+        val all = listOf(VERSION, count) + numbers(averages(), SCALE) + numbers(fineAverages(), FINE_SCALE)
+        return all.joinToString(",")
     }
 
     companion object {
@@ -141,12 +183,19 @@ class GlideProfile {
         private const val KEY_MEMORY = 100f
         private const val ALONG_PRIOR = 25f
         private const val ALONG_MEMORY = 60f
+        // here an observation counts as the square of the shift by a pull of 1, in key widths
+        private const val PULL_PRIOR = 6f
+        private const val PULL_MEMORY = 250f
         private const val VARIANCE_PRIOR = 40f
         private const val VARIANCE_MEMORY = 100f
 
         /** in key widths */
         private const val MAX_STEP = 0.5f
         private const val MAX_VARIANCE_STEP = 2f
+        private const val MAX_PULL_STEP = 0.5f
+
+        /** Keys that a pull of 1 shifts by less say nothing about it, in key widths */
+        private const val MIN_PULL = 0.1f
 
         private const val MIN_PROBABILITY = 0.5f
 
@@ -166,9 +215,9 @@ class GlideProfile {
 
         private fun logit(p: Float) = p.coerceIn(0.001f, 0.999f).let { ln(it / (1 - it)) }
 
-        private const val VERSION = 2
+        private const val VERSION = 3
         private const val SCALE = 1000f
-        private const val AUX_SCALE = 1000000
+        private const val FINE_SCALE = 1000000f
         private const val MAX_VALUE = 5f
 
         /** @return an empty profile if [text] is damaged or from a newer version */
@@ -176,27 +225,24 @@ class GlideProfile {
             val profile = GlideProfile()
             val all = text.split(',').map { it.toIntOrNull() ?: return profile }
             if (all[0] !in 1..VERSION) return profile
-            // version 1 has neither the last two averages nor the share of auxiliary letters
+            // version 1 has neither the last two averages nor the fine ones,
+            // version 2 of the latter only the share of auxiliary letters
             val averages = profile.averages().dropLast(if (all[0] == 1) 2 else 0)
-            val numbers = all.take(2 + 2 * averages.size)
-            val aux = all.drop(numbers.size)
-            if (numbers.size != 2 + 2 * averages.size || numbers[1] < 0) return profile
-            if (aux.size != if (all[0] == 1) 0 else 2) return profile
-            val isValid = averages.indices.all {
-                numbers[2 + 2 * it] / SCALE in -MAX_VALUE..MAX_VALUE &&
-                        numbers[3 + 2 * it] >= 0
+            val fine = profile.fineAverages().take(arrayOf(0, 1, 2)[all[0] - 1])
+            if (all.size != 2 + 2 * (averages.size + fine.size) || all[1] < 0) return profile
+            val values = (averages + fine).mapIndexed { i, average ->
+                val value = all[2 + 2 * i] / (if (i < averages.size) SCALE else FINE_SCALE)
+                val lowest = if (average === profile.variance || average === profile.auxRate) 0f else -MAX_VALUE
+                val highest = if (average === profile.auxRate) 1f else MAX_VALUE
+                if (value !in lowest..highest || all[3 + 2 * i] < 0) return profile
+                value
             }
-            if (aux.isNotEmpty() && (aux[0] !in 0..AUX_SCALE || aux[1] < 0)) return profile
-            if (!isValid || numbers[2 + 2 * averages.indexOf(profile.variance)] <= 0) return profile
-            profile.count = numbers[1]
-            averages.forEachIndexed { i, average ->
-                average.value = numbers[2 + 2 * i] / SCALE
+            if (values[averages.indexOf(profile.variance)] == 0f) return profile
+            profile.count = all[1]
+            (averages + fine).forEachIndexed { i, average ->
+                average.value = values[i]
                 // an older version may have remembered more
-                average.weight = min(numbers[3 + 2 * i] / SCALE, average.memory)
-            }
-            if (aux.isNotEmpty()) {
-                profile.auxRate.value = aux[0] / AUX_SCALE.toFloat()
-                profile.auxRate.weight = min(aux[1] / SCALE, AUX_MEMORY)
+                average.weight = min(all[3 + 2 * i] / SCALE, average.memory)
             }
             return profile
         }

@@ -384,6 +384,9 @@
     <string name="glide_grammar_found">%1$s found, it helps to choose between similar words</string>
     <string name="glide_grammar_missing">Not found, results may be slightly less accurate. Put %1$s into the user data directory of Rime (data/rime).</string>
     <string name="glide_grammar_invalid">%1$s cannot be used, it may be incomplete or damaged</string>
+    <string name="glide_right_thumb">Optimize for right thumb</string>
+    <string name="glide_right_thumb_short">Right thumb</string>
+    <string name="glide_right_thumb_summary">For holding and gliding with the right hand on a wide phone, where keys at the left are hard to reach. Turn it off when you glide in another way, for example with the phone lying on the bed. Finger habits are learned separately. Only in portrait. There is also a button for it in the menu of the toolbar</string>
     <string name="glide_adapt">Adapt to my finger habits</string>
     <string name="glide_adapt_summary">Only averages of how far your finger is off the keys are saved, on this device. Words that you typed lately are preferred too, but never saved</string>
     <string name="glide_adapt_reset">Reset learned finger habits</string>

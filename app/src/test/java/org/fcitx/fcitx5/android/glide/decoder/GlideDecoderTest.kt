@@ -285,9 +285,30 @@ class GlideDecoderTest {
         Assert.assertTrue((System.nanoTime() - start) / 1_000_000 < 1000)
     }
 
-    /** Not a measurement of the quality, only to notice when something is broken */
     @Test
-    fun findsMostWordsOfNoisyTraces() {
+    fun thumbCanBeSwitchedBetweenTraces() {
+        val decoder = GlideDecoder(TestLexicon().word("er", "二", 6f).word("et", "鹅", 6f).build())
+        val path = TestFinger.draw("er", 0.3f, Random(4))
+        fun costs() = decoder.decode(path, TestFinger.layout).map { it.cost }
+        val finger = costs()
+        decoder.thumb = TestFinger.rightThumb
+        val thumb = costs()
+        Assert.assertNotEquals(finger, thumb)
+        decoder.thumb = null
+        Assert.assertEquals(finger, costs())
+    }
+
+    @Test
+    fun findsMostWordsOfNoisyTraces() = findMostWordsOfNoisyTraces()
+
+    @Test
+    fun findsMostWordsOfNoisyTracesOfAThumb() {
+        decoder.thumb = TestFinger.rightThumb
+        findMostWordsOfNoisyTraces()
+    }
+
+    /** Not a measurement of the quality, only to notice when something is broken */
+    private fun findMostWordsOfNoisyTraces() {
         val random = Random(9)
         val words = listOf(
             "nihc", "jbtm", "vege", "vidc", "keyi", "womf", "ufme", "yixx", "gsju", "uuru", "xpxp", "vsgo",

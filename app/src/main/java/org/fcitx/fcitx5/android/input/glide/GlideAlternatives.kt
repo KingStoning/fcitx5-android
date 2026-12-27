@@ -11,7 +11,7 @@ object GlideAlternatives {
     /** Number of results the decoder should be asked for */
     const val RESULTS = 8
 
-    private const val MIN_PROBABILITY = 0.03f
+    private const val MIN_PROBABILITY = 0.01f
 
     // Auxiliary letters are easily taken for another syllable. Who types them wants to see them, even if they are not
     // likely, unless they would take the place of a much better reading.

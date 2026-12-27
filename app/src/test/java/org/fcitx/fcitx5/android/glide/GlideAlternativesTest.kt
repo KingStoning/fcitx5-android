@@ -19,7 +19,7 @@ class GlideAlternativesTest {
         Assert.assertEquals(emptyList<String>(), choose(Triple("ni", "你", 1f)))
         Assert.assertEquals(
             listOf("mi"),
-            choose(Triple("ni", "你", 0.6f), Triple("niR", "你", 0.2f), Triple("mi", "米", 0.1f), Triple("bi", "比", 0.02f))
+            choose(Triple("ni", "你", 0.6f), Triple("niR", "你", 0.2f), Triple("mi", "米", 0.1f), Triple("bi", "比", 0.008f))
         )
         Assert.assertEquals(
             listOf("b", "c", "d"),
@@ -43,7 +43,12 @@ class GlideAlternativesTest {
             listOf("b", "c", "d"),
             choose(Triple("a", "a", 0.4f), Triple("b", "b", 0.2f), Triple("c", "c", 0.2f), Triple("d", "d", 0.15f), aux)
         )
-        Assert.assertEquals(listOf("b"), choose(Triple("miR", "a", 0.6f), Triple("b", "b", 0.2f), aux))
+        Assert.assertEquals(
+            listOf("b", "c", "d"),
+            choose(
+                Triple("miR", "a", 0.6f), Triple("b", "b", 0.2f), Triple("c", "c", 0.1f), Triple("d", "d", 0.05f), aux
+            )
+        )
         Assert.assertEquals(emptyList<String>(), choose(Triple("nir", "a", 0.9f), Triple("niR", "妳", 0.005f)))
     }
 }

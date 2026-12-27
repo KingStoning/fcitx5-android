@@ -39,6 +39,7 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideResult
 import org.fcitx.fcitx5.android.input.keyboard.KeyAction
+import org.fcitx.fcitx5.android.input.onehanded.OneHandedComponent
 import org.fcitx.fcitx5.android.input.popup.PopupComponent
 import org.fcitx.fcitx5.android.input.voice.VoiceInputPolicy
 import org.mechdancer.dependency.manager.must
@@ -56,11 +57,13 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     private val service by manager.inputMethodService()
     private val fcitx by manager.fcitx()
     private val popup: PopupComponent by manager.must()
+    private val oneHanded: OneHandedComponent by manager.must()
 
     private val prefs = AppPrefs.getInstance().glide
     private val showTrail by prefs.showTrail
     private val showPreview by prefs.showPreview
     private val recognizeAux by prefs.recognizeAux
+    private val rightThumb by prefs.rightThumb
     private val adaptToUser by prefs.adaptToUser
 
     private var enabled = prefs.enabled.getValue()
@@ -287,8 +290,9 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         val id = glideId
         val path = points.toPath()
         val glideContext = glideContext
+        val grip = grip()
         previewJob = service.lifecycleScope.launch {
-            val result = engine.decode(path, layout, glideContext, landscape, 1).firstOrNull()
+            val result = engine.decode(path, layout, glideContext, grip, 1).firstOrNull()
                 ?: return@launch
             if (!gliding || id != glideId || result.text.isEmpty()) return@launch
             showPreview(result.text)
@@ -306,17 +310,25 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         }
     }
 
-    private val landscape
-        get() = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    private fun grip(): GlideGrip {
+        // both hands are needed to hold it this way
+        val landscape =
+            context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val container = container
+        if (!rightThumb || landscape || container == null) return GlideGrip(landscape)
+        // nobody moves the keyboard to the left for the right thumb
+        return GlideGrip.ofThumb(container, leftHand = oneHanded.isActive && oneHanded.isLeft)
+    }
 
     private suspend fun GlideDecoder.decode(
         path: GlidePath,
         layout: GlideLayout,
         glideContext: GlideContext,
-        landscape: Boolean,
+        grip: GlideGrip,
         maxResults: Int
     ) = withContext(GlideEngineHolder.dispatcher) {
-        profile = if (adaptToUser) GlideProfiles.get(context, landscape) else null
+        profile = if (adaptToUser) GlideProfiles.get(context, grip) else null
+        thumb = grip.thumb
         recentWords = GlideProfiles.recentWords.also { if (!adaptToUser) it.clear() }
         decode(path, layout, glideContext, maxResults)
     }
@@ -352,19 +364,19 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         val engine = engine ?: return
         val action = ++actionCount
         undoable = action
-        val landscape = landscape
+        val grip = grip()
         service.postFcitxJob {
             val before = signature()
             composition.forgetGlide()
             val glideContext = composition.context(before, aux, previousText(before))
             val results = engine.decode(
-                path, layout, glideContext, landscape, GlideAlternatives.RESULTS
+                path, layout, glideContext, grip, GlideAlternatives.RESULTS
             )
             val best = results.firstOrNull() ?: return@postFcitxJob
             val after = replaceComposition(before, 0, best.keys) ?: return@postFcitxJob
             composition.onGlide(before, best, after)
             observer.onGlide(
-                GlideObservation(path, layout, landscape, best.keys, confirmed = false, best.probability),
+                GlideObservation(path, layout, grip, best.keys, confirmed = false, best.probability),
                 after
             )
             onCompositionUpdate(after)
@@ -519,6 +531,6 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         // milliseconds
         private const val PREVIEW_INTERVAL = 80L
 
-        private const val MAX_WIDTH_PERCENT = 0.45f
+        private const val MAX_WIDTH_PERCENT = 0.55f
     }
 }

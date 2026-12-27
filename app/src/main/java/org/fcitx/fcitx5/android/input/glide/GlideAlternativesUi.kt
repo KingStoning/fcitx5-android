@@ -39,7 +39,7 @@ class GlideAlternativesUi(override val ctx: Context, private val theme: Theme) :
             gravity = gravityCenter
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            horizontalPadding = dp(9)
+            horizontalPadding = dp(7)
             setTextColor(theme.candidateTextColor)
             background = GradientDrawable().apply {
                 cornerRadius = dp(8f)
@@ -93,6 +93,6 @@ class GlideAlternativesUi(override val ctx: Context, private val theme: Theme) :
     }
 
     companion object {
-        const val MAX_COUNT = 3
+        const val MAX_COUNT = 4
     }
 }

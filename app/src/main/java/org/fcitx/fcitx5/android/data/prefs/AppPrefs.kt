@@ -331,6 +331,12 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             true,
             R.string.glide_recognize_aux_summary
         ) { enabled.getValue() }
+        val rightThumb = switch(
+            R.string.glide_right_thumb,
+            "glide_right_thumb",
+            true,
+            R.string.glide_right_thumb_summary
+        ) { enabled.getValue() }
         val adaptToUser = switch(
             R.string.glide_adapt,
             "glide_adapt",

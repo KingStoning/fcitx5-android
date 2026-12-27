@@ -5,11 +5,15 @@
 package org.fcitx.fcitx5.android.glide.decoder
 
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideDecoder
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideProfile
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideThumb
 import org.junit.Assert
 import org.junit.Test
 import java.util.Random
+import kotlin.math.hypot
+import kotlin.math.max
 
 class GlideProfileTest {
     private val layout = TestFinger.layout
@@ -107,14 +111,93 @@ class GlideProfileTest {
     }
 
     @Test
+    fun thumbStartsWithWhatIsKnown() {
+        val finger = GlideProfile().learn(0.35f, 60)
+        val before = finger.encode()
+        val thumb = finger.forThumb()
+        // the same habits, but not learned again
+        Assert.assertEquals(before.split(",").drop(2), thumb.encode().split(",").drop(2))
+        Assert.assertEquals(0, thumb.count)
+        val decoder = GlideDecoder(TestLexicon().word("er", "二", 6f).word("rt", "如", 6f).build(), profile = thumb)
+        decoder.thumb = TestFinger.rightThumb
+        Assert.assertEquals("er", decoder.decode(draw("er", 0.6f, Random(2)), layout)[0].keys)
+        // from now on each of them learns on its own
+        val random = Random(5)
+        repeat(100) {
+            val keys = words[it % words.size]
+            thumb.observe(draw(keys, -0.35f, random), layout, keys, false, 0.9f, TestFinger.rightThumb)
+        }
+        Assert.assertEquals(100, thumb.count)
+        Assert.assertEquals(before, finger.encode())
+        Assert.assertEquals("rt", decoder.decode(draw("rt", -0.6f, Random(2)), layout)[0].keys)
+    }
+
+    @Test
     fun loadsVersion1() {
         // 3 + 3 + 26 + 26 averages and the variance
         val old = "1,50," + List(58) { "200,60000" }.joinToString(",") + ",900,50000"
         val profile = GlideProfile.decode(old)
         Assert.assertEquals(50, profile.count)
         Assert.assertEquals(profile.encode(), GlideProfile.decode(profile.encode()).encode())
-        Assert.assertTrue(profile.encode().startsWith("2,50,200,"))
+        Assert.assertTrue(profile.encode().startsWith("3,50,200,"))
         Assert.assertEquals(0f, profile.auxCost, 0f)
+    }
+
+    @Test
+    fun loadsVersion2() {
+        // the same, start and end in the direction of movement, share of auxiliary letters
+        val old = "2,50," + List(58) { "200,60000" }.joinToString(",") + ",900,50000,100,20000,-100,20000,50000,30000"
+        val profile = GlideProfile.decode(old)
+        Assert.assertEquals(50, profile.count)
+        Assert.assertEquals(0.1f, profile.startAlong, 0f)
+        Assert.assertTrue(profile.auxCost < 0f)
+        Assert.assertEquals(0f, profile.pull, 0f)
+        Assert.assertEquals(profile.encode(), GlideProfile.decode(profile.encode()).encode())
+    }
+
+    /** Falls short of keys, the more the further away from the thumb they are */
+    private fun fallShort(path: GlidePath, thumb: GlideThumb): GlidePath {
+        for (i in path.x.indices) {
+            val dx = thumb.rootX - path.x[i]
+            val dy = thumb.rootY - path.y[i]
+            val distance = hypot(dx, dy)
+            val part = 0.35f * max(distance - 0.7f * thumb.screenWidth, 0f) / distance
+            path.x[i] += part * dx
+            path.y[i] += part * dy
+        }
+        return path
+    }
+
+    @Test
+    fun learnsThatAThumbFallsShortOfFarKeys() {
+        val right = TestFinger.rightThumb
+        // everything mirrored for the left thumb
+        val width = right.screenWidth
+        val left = GlideThumb(width - right.rootX, right.rootY, width)
+        val mirrored = GlideLayout(
+            FloatArray(26) { width - layout.centerX[it] }, layout.centerY, layout.keyWidth, layout.keyHeight
+        )
+        fun GlidePath.mirrored() = GlidePath(FloatArray(size) { width - x[it] }, y, t)
+        val rightProfile = GlideProfile()
+        val leftProfile = GlideProfile()
+        // q is not among them
+        val learned = listOf("we", "se", "ws", "ez", "dw", "sz", "zd", "aw", "wa")
+        repeat(100) {
+            val keys = learned[it % learned.size]
+            val path = fallShort(TestFinger.draw(keys), right)
+            rightProfile.observe(path, layout, keys, true, 0.9f, right)
+            leftProfile.observe(path.mirrored(), mirrored, keys, true, 0.9f, left)
+        }
+        Assert.assertTrue(rightProfile.pull > 0.1f)
+        Assert.assertEquals(rightProfile.pull, leftProfile.pull, 0.01f)
+        // helps with a key that it has never seen
+        val decoder = GlideDecoder(TestLexicon().word("qu", "去", 6f).word("wu", "五", 6f).build())
+        decoder.thumb = right
+        fun probability(profile: GlideProfile): Float {
+            decoder.profile = profile
+            return decoder.decode(fallShort(TestFinger.draw("qu"), right), layout).first { it.keys == "qu" }.probability
+        }
+        Assert.assertTrue(probability(rightProfile) > probability(GlideProfile()))
     }
 
     @Test
@@ -134,7 +217,7 @@ class GlideProfileTest {
         val empty = GlideProfile().encode()
         val text = GlideProfile().learn(0.2f, 50).encode()
         val damaged = listOf(
-            "", "1", "abc", "$text,0", text.dropLast(20), "3" + text.drop(1), text.replace(',', ';'),
+            "", "1", "abc", "$text,0", text.dropLast(20), "4" + text.drop(1), text.replace(',', ';'),
             text.replaceFirst(",50,", ",-1,"), text.replaceFirst(",50,", ",50,999999"),
             text.substringBeforeLast(',') + ",-5", text.replaceFirst(",50,", ",99999999999,")
         )

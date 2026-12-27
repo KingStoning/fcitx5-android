@@ -4,6 +4,7 @@
  */
 package org.fcitx.fcitx5.android.glide
 
+import org.fcitx.fcitx5.android.input.glide.GlideGrip
 import org.fcitx.fcitx5.android.input.glide.GlideObservation
 import org.fcitx.fcitx5.android.input.glide.GlideObserver
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
@@ -21,7 +22,7 @@ class GlideObserverTest {
         GlideObservation(
             GlidePath(FloatArray(2), FloatArray(2), IntArray(2)),
             GlideLayout(FloatArray(26), FloatArray(26), 1f, 1f),
-            landscape = false, keys = keys, confirmed = false, probability = 1f
+            GlideGrip(landscape = false), keys = keys, confirmed = false, probability = 1f
         ),
         signature
     )

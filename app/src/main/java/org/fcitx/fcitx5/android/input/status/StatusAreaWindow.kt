@@ -34,6 +34,7 @@ import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.InputM
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.Keyboard
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.OneHanded
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.ReloadConfig
+import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.RightThumb
 import org.fcitx.fcitx5.android.input.status.StatusAreaEntry.Android.Type.ThemeList
 import org.fcitx.fcitx5.android.input.wm.InputWindow
 import org.fcitx.fcitx5.android.input.wm.InputWindowManager
@@ -96,11 +97,24 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
             )
         )
 
+    private val glidePrefs = AppPrefs.getInstance().glide
+
+    /** for people who hold the phone in different ways, it has no effect in landscape either */
+    private val rightThumbEntries
+        get() = if (!oneHanded.isAvailable || !glidePrefs.enabled.getValue()) emptyArray() else arrayOf(
+            StatusAreaEntry.Android(
+                context.getString(R.string.glide_right_thumb_short),
+                R.drawable.ic_baseline_touch_app_24,
+                RightThumb,
+                glidePrefs.rightThumb.getValue()
+            )
+        )
+
     private val oneHandedPref = AppPrefs.getInstance().internal.oneHandedMode
 
-    /** it can also be left with the button beside the keyboard */
+    /** the mode can also be left with the button beside the keyboard */
     @Keep
-    private val oneHandedChangeListener = ManagedPreference.OnChangeListener<Boolean> { _, _ ->
+    private val entriesChangeListener = ManagedPreference.OnChangeListener<Boolean> { _, _ ->
         onStatusAreaUpdate(fcitx.runImmediately { statusAreaActionsCached })
     }
 
@@ -180,6 +194,7 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
                             oneHanded.toggle()
                             windowManager.attachWindow(KeyboardWindow)
                         }
+                        RightThumb -> glidePrefs.rightThumb.run { setValue(!getValue()) }
                     }
                 }
             }
@@ -204,6 +219,7 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
         adapter.entries = arrayOf(
             *staticEntries,
             *oneHandedEntries,
+            *rightThumbEntries,
             *Array(actions.size) { StatusAreaEntry.fromAction(actions[it]) }
         )
     }
@@ -236,7 +252,8 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
     override fun onCreateBarExtension() = barExtension
 
     override fun onAttached() {
-        oneHandedPref.registerOnChangeListener(oneHandedChangeListener)
+        oneHandedPref.registerOnChangeListener(entriesChangeListener)
+        glidePrefs.rightThumb.registerOnChangeListener(entriesChangeListener)
         fcitx.launchOnReady {
             val data = it.statusArea()
             service.lifecycleScope.launch {
@@ -246,7 +263,8 @@ class StatusAreaWindow : InputWindow.ExtendedInputWindow<StatusAreaWindow>(),
     }
 
     override fun onDetached() {
-        oneHandedPref.unregisterOnChangeListener(oneHandedChangeListener)
+        oneHandedPref.unregisterOnChangeListener(entriesChangeListener)
+        glidePrefs.rightThumb.unregisterOnChangeListener(entriesChangeListener)
         popupMenu?.dismiss()
         popupMenu = null
     }

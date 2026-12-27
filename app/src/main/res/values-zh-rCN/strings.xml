@@ -384,6 +384,9 @@
     <string name="glide_grammar_found">已找到 %1$s，用于辅助选词</string>
     <string name="glide_grammar_missing">未找到，准确度可能略低。请将 %1$s 放入 Rime 用户目录（data/rime）。</string>
     <string name="glide_grammar_invalid">%1$s 无法使用，文件可能不完整或已损坏</string>
+    <string name="glide_right_thumb">右手拇指优化</string>
+    <string name="glide_right_thumb_short">右手拇指</string>
+    <string name="glide_right_thumb_summary">适合右手单手握持、用拇指滑动：手机较宽时左侧按键不易够到，会按拇指的实际落点识别。趴着或用其他手指滑动时可以关闭，两种姿势的手指习惯分开学习。仅竖屏有效。键盘工具栏的“…”里也有快捷按钮</string>
     <string name="glide_adapt">学习我的手指习惯</string>
     <string name="glide_adapt_summary">仅在本机保存手指偏离按键的平均值；也会优先识别最近输入过的词，但它们只在内存中，从不保存</string>
     <string name="glide_adapt_reset">重置已学习的手指习惯</string>

@@ -17,14 +17,18 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlideProfile
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideRecentWords
 
 /**
- * User's finger habits, one [GlideProfile] per orientation. It's only statistics, there's nothing
+ * User's finger habits, one [GlideProfile] per [GlideGrip]. It's only statistics, there's nothing
  * about what has been typed. That's in [recentWords], which is never saved.
  * Everything here happens in [GlideEngineHolder.dispatcher].
  */
 object GlideProfiles {
     private const val FILE = "glide_profile"
     private const val PORTRAIT = "portrait"
+    private const val PORTRAIT_THUMB = "portrait_thumb"
+    private const val PORTRAIT_LEFT_THUMB = "portrait_left_thumb"
     private const val LANDSCAPE = "landscape"
+    private val THUMBS = listOf(PORTRAIT_THUMB, PORTRAIT_LEFT_THUMB)
+    private val KEYS = THUMBS + PORTRAIT + LANDSCAPE
 
     // milliseconds
     private const val SAVE_DELAY = 5000L
@@ -38,11 +42,20 @@ object GlideProfiles {
     val recentWords = GlideRecentWords()
 
     /** must be called in [GlideEngineHolder.dispatcher] */
-    fun get(context: Context, landscape: Boolean): GlideProfile {
-        val key = if (landscape) LANDSCAPE else PORTRAIT
-        return profiles.getOrPut(key) {
-            GlideProfile.decode(prefs(context).getString(key, null).orEmpty())
+    fun get(context: Context, grip: GlideGrip) = get(
+        context,
+        when {
+            grip.landscape -> LANDSCAPE
+            grip.thumb != null -> if (grip.leftHand) PORTRAIT_LEFT_THUMB else PORTRAIT_THUMB
+            else -> PORTRAIT
         }
+    )
+
+    private fun get(context: Context, key: String): GlideProfile = profiles.getOrPut(key) {
+        val saved = prefs(context).getString(key, null)
+        // most of what is known about the finger is still true with another grip
+        if (saved == null && key in THUMBS) get(context, PORTRAIT).forThumb()
+        else GlideProfile.decode(saved.orEmpty())
     }
 
     private fun prefs(context: Context) = prefs
@@ -54,7 +67,7 @@ object GlideProfiles {
         val appContext = context.applicationContext
         scope.launch {
             observation.run {
-                get(appContext, landscape).observe(path, layout, keys, confirmed, probability)
+                get(appContext, grip).observe(path, layout, keys, confirmed, probability, grip.thumb)
                 if (remember) recentWords.observe(keys, confirmed, probability)
             }
             saveJob?.cancel()
@@ -69,7 +82,7 @@ object GlideProfiles {
 
     /** @return number of glides that have been learned from */
     suspend fun count(context: Context): Int = withContext(GlideEngineHolder.dispatcher) {
-        get(context, landscape = false).count + get(context, landscape = true).count
+        KEYS.sumOf { get(context, it).count }
     }
 
     suspend fun reset(context: Context) = withContext(GlideEngineHolder.dispatcher) {

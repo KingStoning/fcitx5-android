@@ -25,10 +25,14 @@ class GlideDecoder internal constructor(
     /** What the user has typed lately, may be changed or exchanged like [profile] */
     var recentWords: GlideRecentWords? = null
 
+    /** If the trace is made by the thumb of the hand that holds the phone. May be changed like [profile] */
+    var thumb: GlideThumb? = null
+
     private val trace = GlideTrace()
     private val anchors = GlideAnchors(parameters)
     private val search = GlideSearch(model, parameters)
     private val matcher = GlideMatcher(parameters)
+    private val thumbMatcher by lazy { GlideMatcher(GlideParameters.forThumb()) }
     private val letters = ByteArray(GlideSearch.MAX_LETTERS)
     private val costs = FloatArray(GlideSearch.MAX_RESULTS)
 
@@ -38,7 +42,7 @@ class GlideDecoder internal constructor(
         context: GlideContext,
         maxResults: Int
     ): List<GlideResult> {
-        if (maxResults <= 0 || !trace.load(path, layout)) return emptyList()
+        if (maxResults <= 0 || !trace.load(path, layout, thumb, profile?.pull ?: 0f)) return emptyList()
         anchors.load(trace, profile)
         search.run(anchors, context, profile)
         // a syllable that was started before the trace is not a word that can be found there
@@ -86,6 +90,7 @@ class GlideDecoder internal constructor(
             if (keys !in candidates) candidates[keys] = i
             if (candidates.size >= parameters.matchCount) break
         }
+        val matcher = if (thumb != null) thumbMatcher else matcher
         matcher.load(trace, profile)
         return candidates.values.filter { i ->
             val count = search.letters(i, letters)

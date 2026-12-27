@@ -59,8 +59,8 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
     }
 
     private fun squareDistance(trace: GlideTrace, letter: Int, role: Int, i: Int): Float {
-        val dx = trace.x[i] - trace.keyX[letter] - (profile?.offsetX(role, letter) ?: 0f)
-        val dy = trace.y[i] - trace.keyY[letter] - (profile?.offsetY(role, letter) ?: 0f)
+        val dx = trace.x[i] - trace.keyX[letter] - (profile?.offsetX(role, letter) ?: 0f) - trace.reach.shiftX[letter]
+        val dy = trace.y[i] - trace.keyY[letter] - (profile?.offsetY(role, letter) ?: 0f) - trace.reach.shiftY[letter]
         return dx * dx + dy * dy
     }
 

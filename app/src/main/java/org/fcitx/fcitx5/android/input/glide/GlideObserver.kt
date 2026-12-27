@@ -16,7 +16,7 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
 class GlideObservation(
     val path: GlidePath,
     val layout: GlideLayout,
-    val landscape: Boolean,
+    val grip: GlideGrip,
     val keys: String,
     val confirmed: Boolean,
     val probability: Float
@@ -42,7 +42,7 @@ class GlideObserver(private val onAccept: (GlideObservation) -> Unit) {
     /** user has picked another result for the same trace */
     fun onReplace(keys: String, probability: Float, signature: String) {
         pending = pending?.run {
-            GlideObservation(path, layout, landscape, keys, confirmed = true, probability)
+            GlideObservation(path, layout, grip, keys, confirmed = true, probability)
         }
         this.signature = signature
     }

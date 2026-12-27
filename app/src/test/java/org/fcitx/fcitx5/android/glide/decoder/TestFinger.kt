@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.glide.decoder
 
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideThumb
 import java.util.Random
 import kotlin.math.hypot
 
@@ -28,6 +29,9 @@ object TestFinger {
         }
         GlideLayout(x, y, KEY_WIDTH, KEY_HEIGHT)
     }
+
+    /** The keyboard is as wide as the screen, with a row of other keys below the letters */
+    val rightThumb = GlideThumb(10 * KEY_WIDTH, 4.3f * KEY_HEIGHT, 10 * KEY_WIDTH)
 
     /**
      * Straight lines between the keys, with a stop at each of them; a repeated key makes the stop longer

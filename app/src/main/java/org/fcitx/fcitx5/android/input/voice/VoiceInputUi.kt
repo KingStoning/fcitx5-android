@@ -182,8 +182,12 @@ class VoiceInputUi(override val ctx: Context, private val theme: Theme) : Ui {
     }
 
     private fun showCancelButton(active: Boolean) {
-        cancelBackground.setColor(if (active) CANCEL_COLOR else theme.altKeyBackgroundColor)
-        cancelIcon?.setTint(if (active) Color.WHITE else theme.altKeyTextColor)
+        cancelBackground.setColor(
+            if (active) CANCEL_COLOR
+            // keys may have the same color as this background
+            else ColorUtils.setAlphaComponent(theme.popupTextColor, 0x20)
+        )
+        cancelIcon?.setTint(if (active) Color.WHITE else theme.popupTextColor)
         val scale = if (active) 1.25f else 1f
         cancelButton.animate().scaleX(scale).scaleY(scale).setDuration(80L).start()
     }
