@@ -112,6 +112,9 @@ internal class GlideParameters {
     /** Discount on [auxAfterWordCost] when word-final aux matches a real v3 dictionary homophone */
     @JvmField var auxVerifiedWordDiscount = 0.50f
 
+    /** Weight of how much rarer a word is than its most frequent homophone, if auxiliary letters ask for it */
+    @JvmField var wordAuxDeltaScale = 0.75f
+
     /**
      * What a rest of the finger on the last key before auxiliary letters is worth, and the time in ms from which on
      * it counts at all or completely. Real people rest without such an intention, too: longer than the first time at

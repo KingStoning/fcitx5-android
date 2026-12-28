@@ -479,7 +479,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                     parameters.auxNonPrimaryWordCost
                 } else {
                     (parameters.auxInWordVerifiedCost - level.inWordAuxPaid[i]) +
-                            parameters.languageWeight * matchDelta * WORD_AUX_DELTA_SCALE
+                            parameters.languageWeight * matchDelta * parameters.wordAuxDeltaScale
                 }
             }
             val rawListed = if (level.context[i] < 0) Float.NaN else model.pairCost(level.context[i], node)
@@ -504,7 +504,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                     val match1 = model.wordAuxMatchCost(node, position / 2 - 1, syllable, letter, -1)
                     if (match1.isNaN()) return
                     if (match1 >= 0f) {
-                        wordCost += parameters.languageWeight * match1 * WORD_AUX_DELTA_SCALE
+                        wordCost += parameters.languageWeight * match1 * parameters.wordAuxDeltaScale
                         if (!model.hasWordHomophones) wordCost -= parameters.auxVerifiedWordDiscount
                     }
                 }
@@ -679,7 +679,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                 val match2 = model.wordAuxMatchCost(node, sylIdx, syllable, first, c)
                 if (match2.isNaN()) continue
                 candLang = baseLanguage +
-                        (if (match2 >= 0f) parameters.languageWeight * match2 * WORD_AUX_DELTA_SCALE else 0f) +
+                        (if (match2 >= 0f) parameters.languageWeight * match2 * parameters.wordAuxDeltaScale else 0f) +
                         parameters.auxTwoLettersCost
             } else {
                 var wordAuxAdjust = 0f
@@ -687,7 +687,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                     val match2 = model.wordAuxMatchCost(node, sylIdx, syllable, first, c)
                     if (match2.isNaN()) continue
                     if (match2 >= 0f) {
-                        wordAuxAdjust = parameters.languageWeight * match2 * WORD_AUX_DELTA_SCALE -
+                        wordAuxAdjust = parameters.languageWeight * match2 * parameters.wordAuxDeltaScale -
                                 parameters.auxVerifiedWordDiscount
                     }
                 }
@@ -1189,7 +1189,6 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         /** including auxiliary letters */
         const val MAX_LETTERS = 20
         const val MAX_RESULTS = 128
-        private const val WORD_AUX_DELTA_SCALE = 0.75f
         /** Floating-point reassociation safety margin so pre-pruning never drops a hypothesis add() would keep */
         private const val PREPRUNE_EPS = 1e-4f
         private const val FNV_OFFSET_BASIS = -3750763034362895579L

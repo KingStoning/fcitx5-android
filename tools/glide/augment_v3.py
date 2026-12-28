@@ -24,13 +24,15 @@ from glide_model import COST_CLAMPED, COST_NONE, HEADER, MAGIC, VERSION
 
 FILES = ['jichu', 'duoyin', 'diming', 'mingren', 'yiren', 'cuoyin']
 FILE_FACTOR = {'diming': 0.3, 'mingren': 0.3, 'yiren': 0.2}
-MAX_PER_NODE = {2: 4, 3: 2, 4: 2}
-HIGH_WEIGHT_2CHAR_CAP = 8
-DEFAULT_MAX_HOMOPHONES = 30000
-DEFAULT_MIN_WEIGHT = 150.0
-DEFAULT_MIN_RATIO = 0.01
+# Words that are much rarer than their homophones are the ones that need an auxiliary code: 消逝 has 0.7 % of the weight
+# of 小时. A word that is missing here cannot be recognized with one at all.
+MAX_PER_NODE = {2: 16, 3: 6, 4: 4}
+HIGH_WEIGHT_2CHAR_CAP = 16
+DEFAULT_MAX_HOMOPHONES = 200000
+DEFAULT_MIN_WEIGHT = 60.0
+DEFAULT_MIN_RATIO = 0.0003
 HIGH_WEIGHT_THRESHOLD = 1500.0
-HIGH_WEIGHT_MIN_RATIO = 0.0015
+HIGH_WEIGHT_MIN_RATIO = 0.0001
 
 INITIALS = {'zh': 'v', 'ch': 'i', 'sh': 'u'}
 FINALS = {
