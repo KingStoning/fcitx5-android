@@ -17,7 +17,7 @@ import kotlin.math.tanh
 
 /**
  * Compact, immutable, zero-heap-allocation neural lattice reranker over top-[MAX_RERANK_CANDIDATES]
- * candidates produced by [GlideDecoder]. Ensembles `numModels` fold-trained MLPs (`28 -> H1 -> H2 -> 1`)
+ * candidates produced by [GlideDecoder]. Ensembles `numModels` fold-trained MLPs (`featDim -> H1 -> H2 -> 1`)
  * with SiLU hidden activations and bounded `maxDelta * tanh(raw / maxDelta)` residual cost adjustments.
  */
 internal class GlideNeuralReranker private constructor(
@@ -38,79 +38,67 @@ internal class GlideNeuralReranker private constructor(
 ) {
     val isActive: Boolean = numModels > 0 && maxDelta > 0f && blendWeight > 0f
 
-    val scratchSize: Int = featDim + h1 + h2
+    val scratchSize: Int = featDim + h1 + h2 + numModels * h1
 
-    private val threadScratch = object : ThreadLocal<FloatArray>() {
-        override fun initialValue(): FloatArray = FloatArray(max(FEATURE_DIM, scratchSize))
-    }
-
-    fun score(features: FloatArray, offset: Int = 0): Float {
-        if (!isActive) return 0f
-        var scratch = threadScratch.get()!!
-        if (scratch.size < scratchSize) {
-            scratch = FloatArray(scratchSize)
-            threadScratch.set(scratch)
-        }
-        return score(features, scratch, offset)
-    }
-
-    fun score(features: FloatArray, scratch: FloatArray, offset: Int = 0): Float {
-        if (!isActive) return 0f
+    /**
+     * Writes what is to be added to the costs of [count] candidates to [output]. The network sees the first ones next to
+     * the one it judges, because what matters is what makes them different: as many as the size of its input allows.
+     *
+     * @param features [FEATURE_DIM] numbers for each candidate, the one with the lowest cost first
+     * @param scratch at least [scratchSize] numbers
+     */
+    fun score(features: FloatArray, count: Int, scratch: FloatArray, output: FloatArray) {
+        output.fill(0f, 0, count)
+        if (!isActive) return
         val d = featDim
-        val hidden1 = h1
-        val hidden2 = h2
         val h1Base = d
-        val h2Base = d + hidden1
-
-        for (j in 0 until d) {
-            val f = features[offset + j]
-            scratch[j] = if (f.isFinite()) (f - featMean[j]) * featInvStd[j] else 0f
+        val h2Base = h1Base + h1
+        val sharedBase = h2Base + h2
+        for (j in FEATURE_DIM until d) {
+            val from = j - FEATURE_DIM
+            scratch[j] = normalized(if (from / FEATURE_DIM < count) features[from] else 0f, j)
         }
-
-        val w1ModelStride = hidden1 * d
-        val w2ModelStride = hidden2 * hidden1
+        // what the first layer makes of the best candidates is the same for all
+        for (i in 0 until numModels * h1) {
+            var z = b1[i]
+            for (j in FEATURE_DIM until d) z += w1[i * d + j] * scratch[j]
+            scratch[sharedBase + i] = z
+        }
         val invMaxDelta = 1f / maxDelta
-        var modelSum = 0f
-
-        for (m in 0 until numModels) {
-            var w1Off = m * w1ModelStride
-            val b1Off = m * hidden1
-            for (i in 0 until hidden1) {
-                var z = b1[b1Off + i]
-                for (j in 0 until d) {
-                    z += w1[w1Off + j] * scratch[j]
+        for (c in 0 until count) {
+            for (j in 0 until FEATURE_DIM) scratch[j] = normalized(features[c * FEATURE_DIM + j], j)
+            var sum = 0f
+            for (m in 0 until numModels) {
+                for (i in 0 until h1) {
+                    val row = m * h1 + i
+                    var z = scratch[sharedBase + row]
+                    for (j in 0 until FEATURE_DIM) z += w1[row * d + j] * scratch[j]
+                    scratch[h1Base + i] = silu(z)
                 }
-                scratch[h1Base + i] = silu(z)
-                w1Off += d
-            }
-
-            var w2Off = m * w2ModelStride
-            val b2Off = m * hidden2
-            for (i in 0 until hidden2) {
-                var z = b2[b2Off + i]
-                for (j in 0 until hidden1) {
-                    z += w2[w2Off + j] * scratch[h1Base + j]
+                for (i in 0 until h2) {
+                    val row = m * h2 + i
+                    var z = b2[row]
+                    for (j in 0 until h1) z += w2[row * h1 + j] * scratch[h1Base + j]
+                    scratch[h2Base + i] = silu(z)
                 }
-                scratch[h2Base + i] = silu(z)
-                w2Off += hidden1
+                var raw = b3[m]
+                for (j in 0 until h2) raw += w3[m * h2 + j] * scratch[h2Base + j]
+                sum += maxDelta * tanh(raw * invMaxDelta)
             }
-
-            val w3Off = m * hidden2
-            var raw = b3[m]
-            for (j in 0 until hidden2) {
-                raw += w3[w3Off + j] * scratch[h2Base + j]
-            }
-            modelSum += maxDelta * tanh(raw * invMaxDelta)
+            val change = blendWeight * sum / numModels
+            output[c] = if (change.isFinite()) change else 0f
         }
-
-        val out = blendWeight * (modelSum / numModels.toFloat())
-        return if (out.isFinite()) out else 0f
     }
+
+    private fun normalized(value: Float, j: Int) = if (value.isFinite()) (value - featMean[j]) * featInvStd[j] else 0f
 
     companion object {
-        internal const val FEATURE_DIM = 28
+        /** What [computeFeatures] writes, then [GlideMatcher.signs], the rarest words and the worst grammar cost */
+        internal const val BASIC_FEATURES = 28
+        internal const val FEATURE_DIM = BASIC_FEATURES + GlideMatcher.SIGNS + 3
+        private const val MAX_PARTS = 4
         internal const val MAGIC = 0x4E524C47
-        internal const val VERSION = 1
+        internal const val VERSION = 2
         internal const val MAX_RERANK_CANDIDATES = 16
 
         private const val HEADER_BYTES = 32
@@ -205,8 +193,8 @@ internal class GlideNeuralReranker private constructor(
                 throw IOException("Invalid glide reranker numModels: $numModels")
             }
             val featDim = buffer.int
-            if (featDim != FEATURE_DIM) {
-                throw IOException("Invalid glide reranker featDim: $featDim != $FEATURE_DIM")
+            if (featDim % FEATURE_DIM != 0 || featDim / FEATURE_DIM !in 1..MAX_PARTS) {
+                throw IOException("Invalid glide reranker featDim: $featDim")
             }
             val h1 = buffer.int
             val h2 = buffer.int

@@ -93,6 +93,20 @@ Because of FrequencyWords, `glide_flypy.bin` as a whole is licensed under
 > COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 > OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Reranker
+
+`app/src/main/res/raw/glide_reranker.bin` (format version 2) corrects the costs of the 16 best results of the decoder. For
+each of them it sees 42 numbers, see `GlideNeuralReranker`, `GlideDecoder.applyNeuralReranker` and `GlideMatcher.signs`, next
+to those of the two best ones. `train_reranker.py` trains it from lists of candidates, on a GPU if there is one. It replaces
+`colab_wanxiang_gpu_trainer.py`, which writes version 1.
+
+- 740,000 simulated glides: clauses of CPED, KdConv, CrossWOZ and of the sample texts in rime-wanxiang-data, and words
+  drawn from `glide_flypy.bin`, a third to a half of them with auxiliary codes. Clauses are left out if the grammar model
+  finds a homophone much more likely than a word, because that is often a typo. No text of them is in the app.
+- The traces have hesitations and different fingers. They are simulated, so the parameters that describe the shape of real
+  traces were not changed.
+- The other parameters in `GlideParameters` were found with an evolution strategy (CMA-ES) that runs the decoder itself.
+
 ## File format, version 3
 
 Little-endian. A cost is `round(-ln P / costUnit)`.

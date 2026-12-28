@@ -657,6 +657,67 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         return cost
     }
 
+    /**
+     * What the costs don't tell apart, for [GlideNeuralReranker]. Only valid after [cost] and [restCost] of the same
+     * [letters]: writes [SIGNS] numbers to [out] from [offset] on
+     */
+    fun signs(letters: ByteArray, count: Int, beforeAux: Int, auxMask: Int, out: FloatArray, offset: Int) {
+        out.fill(0f, offset, offset + SIGNS)
+        if (count <= 0) return
+        var keyIdx = -1
+        var beforeAuxKeys = 0
+        var auxKeys = 0
+        for (i in 0 until count) {
+            if (keyIdx < 0 || key[keyIdx] != letters[i].toInt()) keyIdx++
+            if ((beforeAux ushr i and 1) != 0) beforeAuxKeys = beforeAuxKeys or (1 shl keyIdx)
+            if ((auxMask ushr i and 1) != 0) auxKeys = auxKeys or (1 shl keyIdx)
+        }
+        var worst = 0f
+        var second = 0f
+        var worstAux = 0f
+        var auxRest = 0f
+        var auxDwell = -2f
+        var otherRest = 0f
+        var missedTurn = 0f
+        var missedAux = 0f
+        var weakRepeat = 0f
+        for (k in 0 until keyCount) {
+            val point = points[k]
+            val error = min(distanceCost(k, point), 12f)
+            if (error > worst) {
+                second = worst
+                worst = error
+            } else if (error > second) second = error
+            val slow = maxSlowdown3[point]
+            val rest = max(trace.restNear(point), trace.restNear(leavePoints[k]))
+            if ((auxKeys ushr k and 1) != 0) {
+                worstAux = max(worstAux, error)
+                if (!isEnd[k]) missedAux = max(missedAux, 1 - slow)
+            }
+            if (!isEnd[k]) missedTurn = max(missedTurn, (1 - slow) * (1 - pass[k]))
+            if ((beforeAuxKeys ushr k and 1) != 0) {
+                auxRest = max(auxRest, rest)
+                auxDwell = max(auxDwell, trace.dwell[point] - normalDwell[k])
+            } else if (!isEnd[k] && stays[k] == 0) {
+                otherRest = max(otherRest, rest)
+            }
+            if (stays[k] > 0 && !hasMoved[k]) {
+                weakRepeat = max(weakRepeat, 1.5f - (trace.dwell[point] - normalDwell[k]))
+            }
+        }
+        out[offset] = worst
+        out[offset + 1] = second
+        out[offset + 2] = min(distanceCost(keyCount - 1, points[keyCount - 1]), 12f)
+        out[offset + 3] = worstAux
+        out[offset + 4] = min(meanSquareError, 6f)
+        out[offset + 5] = ln(1 + auxRest / 100)
+        out[offset + 6] = if (beforeAuxKeys == 0) 0f else auxDwell.coerceIn(-2f, 3f)
+        out[offset + 7] = ln(1 + otherRest / 100)
+        out[offset + 8] = missedTurn
+        out[offset + 9] = missedAux
+        out[offset + 10] = weakRepeat.coerceIn(0f, 4f)
+    }
+
     /** Takes the offset, thumb reach residual, and error scale into account that all keys have in common */
     private fun finish(keys: Int, total: Float): Float {
         val size = trace.size
@@ -753,6 +814,9 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
 
     companion object {
         private const val MAX_KEYS = GlideSearch.MAX_LETTERS + 2
+
+        /** Length of what [signs] writes */
+        const val SIGNS = 11
 
         /** in key widths */
         private const val MAX_DISTANCE = 1.5f

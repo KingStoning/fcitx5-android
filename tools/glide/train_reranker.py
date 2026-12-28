@@ -5,7 +5,7 @@
 #
 """Trains glide_reranker.bin on candidate lists exported from the decoder. Uses a GPU if there is one.
 
-Input, little-endian, repeated: i32 category, i32 count, count * (i32 is right, f32 cost, f32[28] features).
+Input, little-endian, repeated: i32 category, i32 count, count * (i32 is right, f32 cost, f32[42] features).
 Glides without auxiliary letters must not get worse: when a wrong candidate overtakes a right one there, it counts more,
 and the blend weight is chosen on data that is not trained on, with that as a condition.
 """
@@ -22,7 +22,7 @@ CATEGORIES = ['plain1', 'plain2', 'plain3-4', 'plain5-7', 'char1', 'char2', 'wor
               'sent1', 'sent2']
 # assumed share of each kind of glide
 SHARE = [.09, .20, .20, .13, .06, .05, .06, .05, .03, .03, .06, .04]
-K, D = 16, 28
+K, F0 = 16, 42
 MAGIC = 0x4E524C47
 
 
@@ -32,31 +32,35 @@ def load(path):
     pos = 0
     while pos < len(data):
         n = int(data[pos + 1])
-        rows = data[pos + 2:pos + 2 + n * (D + 2)].reshape(n, D + 2)
-        x, c = np.zeros((K, D), np.float32), np.full(K, 1e4, np.float32)
+        rows = data[pos + 2:pos + 2 + n * (F0 + 2)].reshape(n, F0 + 2)
+        x, c = np.zeros((K, F0), np.float32), np.full(K, 1e4, np.float32)
         c[:n] = np.ascontiguousarray(rows[:, 1]).view('<f4')
         x[:n] = np.ascontiguousarray(rows[:, 2:]).view('<f4')
         cats.append(int(data[pos]))
         xs.append(x)
         costs.append(c)
         labels.append(int(np.argmax(rows[:, 0])))
-        pos += 2 + n * (D + 2)
+        pos += 2 + n * (F0 + 2)
     return [torch.from_numpy(np.array(a)) for a in (cats, xs, costs, labels)]
 
 
 class Ensemble(torch.nn.Module):
-    def __init__(self, models, h1, h2, max_delta, mean, inv_std):
+    def __init__(self, models, context, h1, h2, max_delta, mean, inv_std):
         super().__init__()
         self.max_delta = max_delta
+        self.context = context
+        d_in = F0 * (1 + context)
         self.register_buffer('mean', mean)
         self.register_buffer('inv_std', inv_std)
-        for i, (a, b) in enumerate(((D, h1), (h1, h2), (h2, 1)), 1):
+        for i, (a, b) in enumerate(((d_in, h1), (h1, h2), (h2, 1)), 1):
             scale = (2 / a) ** 0.5 if i < 3 else 0.01
             self.register_parameter(f'w{i}', torch.nn.Parameter(torch.randn(models, a, b) * scale))
             self.register_parameter(f'b{i}', torch.nn.Parameter(torch.zeros(models, 1, b)))
 
     def forward(self, x):
         """[models, traces, candidates, features] -> change of the costs"""
+        # the network sees the best candidates next to the one it judges
+        x = torch.cat([x] + [x[..., i:i + 1, :].expand_as(x) for i in range(self.context)], -1)
         m, n, k, d = x.shape
         h = ((x - self.mean) * self.inv_std).reshape(m, n * k, d)
         h = F.silu(torch.baddbmm(self.b1, h, self.w1))
@@ -74,7 +78,7 @@ def write(path, model, blend):
     s = {k: v.detach().cpu().numpy().astype('<f4') for k, v in model.state_dict().items()}
     m, d, h1 = s['w1'].shape
     h2 = s['w2'].shape[2]
-    out = struct.pack('<6I2f', MAGIC, 1, m, d, h1, h2, model.max_delta, blend) + s['mean'].tobytes() + s['inv_std'].tobytes()
+    out = struct.pack('<6I2f', MAGIC, 2, m, d, h1, h2, model.max_delta, blend) + s['mean'].tobytes() + s['inv_std'].tobytes()
     for i in range(m):
         for layer in (1, 2, 3):
             # the app wants rows of the output
@@ -89,14 +93,15 @@ def main():
     p.add_argument('dev')
     p.add_argument('out')
     p.add_argument('--minutes', type=float, default=60)
-    p.add_argument('--epochs', type=int, default=60)
+    p.add_argument('--epochs', type=int, default=30)
     p.add_argument('--models', type=int, default=5)
-    p.add_argument('--h1', type=int, default=96)
-    p.add_argument('--h2', type=int, default=48)
-    p.add_argument('--max-delta', type=float, default=2.5)
+    p.add_argument('--context', type=int, default=2, help='how many of the best candidates it sees, up to 3')
+    p.add_argument('--h1', type=int, default=192)
+    p.add_argument('--h2', type=int, default=96)
+    p.add_argument('--max-delta', type=float, default=4.0)
     p.add_argument('--batch', type=int, default=512)
     p.add_argument('--lr', type=float, default=2e-3)
-    p.add_argument('--guard', type=float, default=2.0, help='extra weight of plain glides that were right before')
+    p.add_argument('--guard', type=float, default=0.5, help='extra weight of plain glides that were right before')
     a = p.parse_args()
     torch.manual_seed(1)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -106,7 +111,8 @@ def main():
     print(f'{device}: {n} traces to train on, {len(dcats)} to check', flush=True)
     valid = cost < 1e3
     mean, std = x[valid].mean(0), x[valid].std(0)
-    model = Ensemble(a.models, a.h1, a.h2, a.max_delta, mean, 1 / std.clamp(min=1e-2)).to(device)
+    model = Ensemble(a.models, a.context, a.h1, a.h2, a.max_delta, mean.repeat(1 + a.context),
+                     (1 / std.clamp(min=1e-2)).repeat(1 + a.context)).to(device)
     count = torch.bincount(cats, minlength=len(SHARE)).clamp(min=1).float()
     weight = (torch.tensor(SHARE, device=device) / count)[cats] * n
     weight *= 1 + a.guard * ((cats < 4) & (cost.argmin(-1) == label)).float()

@@ -46,7 +46,7 @@ internal class GlideParameters {
     @JvmField var letterCost = 1f
 
     /** Weight of the language costs against those of the trace */
-    @JvmField var languageWeight = 1f
+    @JvmField var languageWeight = 0.9446f
 
     /** Hypotheses per letter, and how much worse than the best one they may be */
     @JvmField var beamSize = 400
@@ -56,11 +56,11 @@ internal class GlideParameters {
 
     /** Another word in the same trace, and every syllable but the first of such a word: in running text words are
      *  shorter on average than those that are glided one by one, which the costs in the model stand for */
-    @JvmField var nextWordCost = 0.6f
-    @JvmField var nextSyllableCost = 0.5f
+    @JvmField var nextWordCost = 0.7364f
+    @JvmField var nextSyllableCost = 0.3586f
 
     /** Weights of what the word before says about a word: less than 1 because the grammar says some of it, too */
-    @JvmField var pairWeight = 0.9f
+    @JvmField var pairWeight = 0.7438f
     @JvmField var otherPairWeight = 0.7f
 
     /** Weight of whether a word is one that people stop at, for traces with several words. Not more, because people
@@ -68,43 +68,43 @@ internal class GlideParameters {
     @JvmField var endWeight = 0.35f
 
     /** Weight of [GlideModel.bigramCost] for words that are not known to follow the word before them */
-    @JvmField var syllableWeight = 0.3f
+    @JvmField var syllableWeight = 0.2853f
 
     /** Auxiliary letters after a word with one syllable, after a longer one, and inside a multi-syllable word */
-    @JvmField var auxAfterSyllableCost = 2.285f
-    @JvmField var auxAfterWordCost = 3.314f
-    @JvmField var auxInWordCost = 2.55f
+    @JvmField var auxAfterSyllableCost = 2.3554f
+    @JvmField var auxAfterWordCost = 2.7699f
+    @JvmField var auxInWordCost = 2.3400f
 
     /** Final cost for v3-verified in-word aux after refunding standalone auxFirstCost/auxScoreCost */
-    @JvmField var auxInWordVerifiedCost = 3.2961f
+    @JvmField var auxInWordVerifiedCost = 3.8661f
 
     /** Extra cost for 2-letter vs 1-letter verified in-word aux to prevent stray adjacent keys hijacking 1-letter inline aux */
-    @JvmField var auxInWordTwoExtraCost = 0.45f
+    @JvmField var auxInWordTwoExtraCost = 0.6411f
 
     /** The same when there is another word before or after it: who chooses characters that way glides single words */
-    @JvmField var auxInPhraseCost = 1.15f
+    @JvmField var auxInPhraseCost = 0.9541f
 
     /** Surcharge when word-final aux is immediately followed by another word in the same trace */
-    @JvmField var auxBeforeNextWordCost = 2.3565f
+    @JvmField var auxBeforeNextWordCost = 0.9914f
 
     /** Extra surcharge when a 1-syllable 1-aux word immediately precedes another word in the same trace */
-    @JvmField var auxOneBeforeNextWordExtra = 1.1538f
+    @JvmField var auxOneBeforeNextWordExtra = 0.5546f
 
     /** Surcharge when an inline-aux word appears inside a multi-word sentence */
-    @JvmField var auxInWordPhraseCost = 0.30f
+    @JvmField var auxInWordPhraseCost = -0.2254f
 
     /** Bigram bridge bonus weight, cap, and explicit-aux relief across multi-word boundaries */
-    @JvmField var compoundBridgeWeight = 0.5363f
-    @JvmField var compoundBridgeCap = 1.4631f
-    @JvmField var compoundAuxRelief = 1.4416f
+    @JvmField var compoundBridgeWeight = 0.4620f
+    @JvmField var compoundBridgeCap = 1.3549f
+    @JvmField var compoundAuxRelief = 1.6452f
 
     /** Only the first auxiliary letter, or both */
-    @JvmField var auxOneLetterCost = 0.1271f
+    @JvmField var auxOneLetterCost = -0.0623f
     @JvmField var auxTwoLettersCost = 0.00f
 
     /** Discounts for 2-letter auxiliary codes that cannot form a valid syllable or collide with a word */
-    @JvmField var auxNonSyllableDiscount = 0.50f
-    @JvmField var auxNonWordDiscount = 0.30f
+    @JvmField var auxNonSyllableDiscount = 0.1802f
+    @JvmField var auxNonWordDiscount = 0.4044f
 
     /** Fallback cost for non-primary in-word aux on v1/v2 models without a word homophone table */
     @JvmField var auxNonPrimaryWordCost = 1.80f
@@ -113,17 +113,17 @@ internal class GlideParameters {
     @JvmField var auxVerifiedWordDiscount = 0.50f
 
     /** Weight of how much rarer a word is than its most frequent homophone, if auxiliary letters ask for it */
-    @JvmField var wordAuxDeltaScale = 0.75f
+    @JvmField var wordAuxDeltaScale = 0.6886f
 
     /**
      * What a rest of the finger on the last key before auxiliary letters is worth, and the time in ms from which on
      * it counts at all or completely. Real people rest without such an intention, too: longer than the first time at
      * 3 to 12 % of the keys in the middle of a trace, longer than the second one at about 1 %.
      */
-    @JvmField var auxRestWeight = 3.7292f
-    @JvmField var searchAuxRestWeight = 3.0f
-    @JvmField var auxRestTime = 195f
-    @JvmField var auxLongRestTime = 315f
+    @JvmField var auxRestWeight = 3.8242f
+    @JvmField var searchAuxRestWeight = 3.1397f
+    @JvmField var auxRestTime = 191.7431f
+    @JvmField var auxLongRestTime = 391.4770f
     @JvmField var auxRepeatedEndRestTime = 285f
     @JvmField var auxRepeatedEndLongRestTime = 435f
     @JvmField var auxEchoEndRestTime = 110f
@@ -138,10 +138,10 @@ internal class GlideParameters {
     @JvmField var doubleAuxEndMoveBonus = 1.85f
 
     /** Firewall penalty for interior collinear pass-through aux followed by non-aux without pre-aux pause */
-    @JvmField var auxCollinearPassCost = 2.60f
+    @JvmField var auxCollinearPassCost = 2.3260f
 
     /** Firewall penalty for echo-next in-word aux like xtXxi without pre-aux pause, repeat move, or clear repeat dwell */
-    @JvmField var auxEchoNextNoRepeatCost = 1.60f
+    @JvmField var auxEchoNextNoRepeatCost = 1.3322f
 
     /** Completing the syllable that was started before the trace, or leaving it alone */
     @JvmField var completePendingCost = 0.4f
@@ -256,21 +256,21 @@ internal class GlideParameters {
     @JvmField var normalDwellStraight = -0.22f
 
     /** Weight of the language costs against those of the trace */
-    @JvmField var matchLanguageWeight = 0.7822f
+    @JvmField var matchLanguageWeight = 0.7206f
 
     /** Divides costs before they are turned into probabilities */
-    @JvmField var temperature = 0.7804f
+    @JvmField var temperature = 0.7412f
 
     /**
      * `-ln (P(word | text before it) / P(word))` as a function of the weight in the grammar model, normalized by
      * matched n-gram length (2, 3, 4, 5+ chars), slope, and the cost of a combination that is not in the grammar model
      */
-    @JvmField var grammarNeutral2 = 12.0938f
-    @JvmField var grammarNeutral3 = 15.1493f
-    @JvmField var grammarNeutral4 = 16.3016f
-    @JvmField var grammarNeutral5 = 18.6848f
-    @JvmField var grammarSlope = 0.4647f
-    @JvmField var grammarMissingCost = 1.5102f
+    @JvmField var grammarNeutral2 = 11.9005f
+    @JvmField var grammarNeutral3 = 14.4019f
+    @JvmField var grammarNeutral4 = 17.1332f
+    @JvmField var grammarNeutral5 = 18.0368f
+    @JvmField var grammarSlope = 0.4538f
+    @JvmField var grammarMissingCost = 1.2223f
 
     /** How much more likely somebody draws this circle of the trace on a repeated key than elsewhere (ln) */
     fun circleOdds(trace: GlideTrace, circle: Int): Float {

@@ -10,6 +10,7 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlideDecoder
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideGrammar
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideModel
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideParameters
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideProfile
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideResult
@@ -459,9 +460,11 @@ class GlideDecoderTest {
         val withWordCost = GlideDecoder(withWord).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
         val withSyllableCost = GlideDecoder(withSyllable).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
         val withoutCost = GlideDecoder(withoutSyllable).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
-        Assert.assertTrue("without=$withoutCost withWord=$withWordCost", withoutCost < withWordCost - 0.35f)
-        Assert.assertTrue("withSyllable=$withSyllableCost withWord=$withWordCost", withSyllableCost < withWordCost - 0.15f)
-        Assert.assertTrue("without=$withoutCost withSyllable=$withSyllableCost", withoutCost < withSyllableCost - 0.10f)
+        // how large the discounts are is a matter of tuning, but both have to arrive in the result
+        val parameters = GlideParameters()
+        val scale = parameters.matchLanguageWeight / parameters.languageWeight
+        Assert.assertEquals(parameters.auxNonSyllableDiscount * scale, withWordCost - withoutCost, 0.02f)
+        Assert.assertEquals(parameters.auxNonWordDiscount * scale, withWordCost - withSyllableCost, 0.02f)
         // Echoing the last syllable letter as the first aux letter (e.g. hcCK) must not get the non-syllable discount
         val echoedWith = TestLexicon().word("hc", "好", 5f).word("ck", "草", 8f).aux("hc", "ck", '蒿', 1f).build()
         val echoedWithout = TestLexicon().word("hc", "好", 5f).aux("hc", "ck", '蒿', 1f).build()

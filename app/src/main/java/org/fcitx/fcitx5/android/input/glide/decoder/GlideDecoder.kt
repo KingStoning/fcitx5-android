@@ -43,11 +43,16 @@ class GlideDecoder internal constructor(
     private val restBuf = FloatArray(GlideSearch.MAX_RESULTS)
     private val gramBuf = FloatArray(GlideSearch.MAX_RESULTS)
     private val bridgeBuf = FloatArray(GlideSearch.MAX_RESULTS)
+
+    /** Highest cost of one word after another, see [addGrammarCosts] */
+    private val worstGramBuf = FloatArray(GlideSearch.MAX_RESULTS)
+    private val signsBuf = FloatArray(GlideSearch.MAX_RESULTS * GlideMatcher.SIGNS)
     private val keyLenBuf = IntArray(GlideSearch.MAX_RESULTS)
     private val rerankPool = IntArray(GlideSearch.MAX_RESULTS)
     private val rerankBaseCosts = FloatArray(GlideNeuralReranker.MAX_RERANK_CANDIDATES)
+    private val rerankChange = FloatArray(GlideNeuralReranker.MAX_RERANK_CANDIDATES)
     private val rerankStatsBuf = IntArray(7)
-    private val featBuf = FloatArray(GlideNeuralReranker.FEATURE_DIM)
+    private val featBuf = FloatArray(GlideNeuralReranker.FEATURE_DIM * GlideNeuralReranker.MAX_RERANK_CANDIDATES)
     private val rerankScratch = FloatArray(
         max(GlideNeuralReranker.FEATURE_DIM, reranker?.scratchSize ?: GlideNeuralReranker.FEATURE_DIM)
     )
@@ -225,6 +230,10 @@ class GlideDecoder internal constructor(
             val beforeAux = if (search.resultHasAux[i]) search.lettersBeforeAux(i) else 0
             val auxMask = if (beforeAux != 0) search.auxMask(i) else 0
             val rest = matcher.restCost(letters, count, beforeAux, auxMask)
+            if (shape < Float.MAX_VALUE) {
+                matcher.signs(letters, count, beforeAux, auxMask, signsBuf, i * GlideMatcher.SIGNS)
+            }
+            worstGramBuf[i] = 0f
             keyLenBuf[i] = count
             shapeBuf[i] = shape
             restBuf[i] = rest
@@ -318,6 +327,7 @@ class GlideDecoder internal constructor(
                 }
                 costs[i] += score
                 gramBuf[i] += score
+                worstGramBuf[i] = max(worstGramBuf[i], score)
                 val bridge = compoundBridgeBonus(previousText, w0, syl0, rank, i)
                 if (bridge > 0f) {
                     val applied = if (score >= parameters.grammarMissingCost) bridge else COMPOUND_GRAM_BLEND * bridge
@@ -378,6 +388,7 @@ class GlideDecoder internal constructor(
                     }
                     costs[i] += score
                     gramBuf[i] += score
+                    worstGramBuf[i] = max(worstGramBuf[i], score)
                 }
                 textBefore = (textBefore + word).takeLast(2 * GlideGrammar.MAX_CHARACTERS)
             }
@@ -392,6 +403,7 @@ class GlideDecoder internal constructor(
                 val pen = boundaries * parameters.grammarMissingCost
                 costs[i] += pen
                 gramBuf[i] += pen
+                worstGramBuf[i] = parameters.grammarMissingCost
             }
         }
     }
@@ -517,10 +529,38 @@ class GlideDecoder internal constructor(
                 hasPrevContext = hasPrevContext,
                 traceLnSpeed = traceLnSpeed,
                 out = featBuf,
-                offset = 0
+                offset = r * GlideNeuralReranker.FEATURE_DIM
             )
-            costs[idx] += activeReranker.score(featBuf, rerankScratch, 0)
+            val more = r * GlideNeuralReranker.FEATURE_DIM + GlideNeuralReranker.BASIC_FEATURES
+            signsBuf.copyInto(featBuf, more, idx * GlideMatcher.SIGNS, (idx + 1) * GlideMatcher.SIGNS)
+            // the rarest word, and how rare a word is that auxiliary letters ask for
+            var rarest = 0f
+            var rarestAux = 0f
+            for (word in search.wordKeys(idx)) {
+                val cost = effectiveWordKeyCost(word, 0f, COMPOUND_FALLBACK_WORD_COST)
+                rarest = max(rarest, cost)
+                if (word.any { it in 'A'..'Z' }) rarestAux = max(rarestAux, cost + auxRarity(word))
+            }
+            featBuf[more + GlideMatcher.SIGNS] = min(rarest, 20f)
+            featBuf[more + GlideMatcher.SIGNS + 1] = min(rarestAux, 20f)
+            featBuf[more + GlideMatcher.SIGNS + 2] = worstGramBuf[idx].coerceIn(-5f, 5f)
         }
+        activeReranker.score(featBuf, poolSize, rerankScratch, rerankChange)
+        for (r in 0 until poolSize) {
+            costs[rerankPool[r]] += rerankChange[r]
+        }
+    }
+
+    /** How much rarer the word with the auxiliary letters of [wordKey] is than the usual one with the same letters */
+    private fun auxRarity(wordKey: String): Float {
+        val aux = wordKey.indexOfFirst { it in 'A'..'Z' }
+        if (aux < 2 || wordKey[aux - 1] !in 'a'..'z' || wordKey[aux - 2] !in 'a'..'z') return 0f
+        val node = model.find(wordKey.filter { it in 'a'..'z' })
+        val syllable = model.syllable(wordKey[aux - 2] - 'a', wordKey[aux - 1] - 'a')
+        if (node < 0 || syllable < 0 || wordKey.count { it in 'a'..'z' } < 4) return 0f
+        val second = if (aux + 1 < wordKey.length && wordKey[aux + 1] in 'A'..'Z') wordKey[aux + 1] - 'A' else -1
+        val rarity = model.wordAuxMatchCost(node, aux / 2 - 1, syllable, wordKey[aux] - 'A', second)
+        return if (rarity > 0f) rarity else 0f
     }
 
     private fun scorePreparedWord(grammar: GlideGrammar, word: String, pureSyl: Int): Float {
