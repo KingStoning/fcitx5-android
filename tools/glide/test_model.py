@@ -6,6 +6,7 @@
 """Self-test: python3 test_model.py [glide_flypy.bin]"""
 import math
 import os
+import struct
 import sys
 import tempfile
 
@@ -18,6 +19,15 @@ PINYIN = {
     'èr': 'er', 'ń': 'en', 'ńg': 'eg', 'ō': 'oo', 'dià': 'dx', 'huà': 'hx', 'wǒ': 'wo', 'sī;': None, '': None,
 }
 
+SHIPPED_TARGETS = [
+    ('xtxi', '学习'), ('uijm', '事件'), ('uijm', '时间'), ('uijm', '实践'),
+    ('tade', '她的'), ('tade', '它的'), ('tamf', '它们'), ('nage', '哪个'),
+    ('viui', '知识'), ('vidc', '指导'), ('uiji', '实际'), ('jiui', '及时'),
+    ('lmjp', '链接'), ('rfwu', '人物'), ('jkdm', '经典'), ('yixx', '以下'),
+    ('yiww', '一位'), ('gszo', '工作'), ('keyi', '可以'), ('qiui', '其实'),
+    ('dedc', '得到'), ('hdzi', '孩子'),
+]
+
 
 def close(a, b, unit):
     assert abs(a - b) <= unit / 2 + 1e-6, (a, b)
@@ -28,16 +38,19 @@ def round_trip():
     bigram = {('ni', 'hc'): -1.5, ('hc', 'ni'): 30.0}
     aux = [('ni', 'rx', 0.5, '你'), ('ni', 'r', 2.0, '伱'), ('hc', 'nz', 0.1, '好')]
     pairs = {'nihc': (0.4, 1.2, -0.2, {'zz': -2.0, 'ni': 1.0}), 'ni': (0.8, 0.0, 0.0, {'zz': 0.0})}
+    homophones = [('nihc', 1.2, '拟好'), ('nihc', 0.4, '泥蒿')]
     fd, path = tempfile.mkstemp()
     os.close(fd)
     try:
-        write_model(path, words, ['ni', 'hc'], bigram, aux, pairs)
+        write_model(path, words, ['ni', 'hc'], bigram, aux, pairs, homophones)
         with open(path, 'rb') as f:
             first = f.read()
-        write_model(path, words[::-1], ['hc', 'ni'], bigram, aux[::-1], dict(sorted(pairs.items())))
+        write_model(path, words[::-1], ['hc', 'ni'], bigram, aux[::-1],
+                    dict(sorted(pairs.items())), homophones[::-1])
         with open(path, 'rb') as f:
             assert f.read() == first, 'the order of the input changes the file'
         m = Model(path)
+        assert m.version == 3
         assert [w[0] for w in m.words()] == ['a', 'ni', 'zz', 'nihc']
         cost, text = m.lookup('nihc')
         assert text == '你好'
@@ -55,9 +68,20 @@ def round_trip():
         close(m.end('nihc')[0], 1.2, m.cost_unit)
         close(m.end('nihc')[1], -0.2, m.cost_unit)
         assert m.end('zz') is None
-        # any other language: no syllables
+        homs = m.homophones('nihc')
+        assert [t for _, t in homs] == ['泥蒿', '拟好'], homs
+        close(homs[0][0], 0.4, m.cost_unit)
+        close(homs[1][0], 1.2, m.cost_unit)
+        assert m.homophones('ni') == []
+        # v2 backward compatibility (version=2, H=0, HT=0)
         write_model(path, [('hello', 3.0, 'hello')])
-        assert Model(path).lookup('hello')[1] == 'hello'
+        with open(path, 'rb') as f:
+            raw = bytearray(f.read())
+        struct.pack_into('<I', raw, 4, 2)
+        with open(path, 'wb') as f:
+            f.write(raw)
+        m2 = Model(path)
+        assert m2.version == 2 and m2.lookup('hello')[1] == 'hello' and m2.homophones('hello') == []
     finally:
         os.remove(path)
 
@@ -84,10 +108,24 @@ def shipped(path):
     for i, previous in enumerate(m.codes):
         row = sum(p * math.exp(-m.cost_unit * int(b)) for p, b in zip(first, m.bigram[i])) / total
         assert 0.95 < row < 1.05, (previous, row)
-    for syllable in m.codes:
+    syl_chars = {}
+    for s, syllable in enumerate(m.codes):
         aux = m.aux(syllable)
         assert not aux or 0.9 < sum(math.exp(-c) for _, c, _ in aux) < 1.1, syllable
-    print(f'{path}: words add up to {total:.3f}')
+        for e in range(m.aux_start[s] + 1, m.aux_start[s + 1]):
+            assert m.aux_a[e - 1] <= m.aux_a[e], (syllable, e)
+        syl_chars[syllable] = {ch for _, _, ch in aux}
+    if m.version >= 3:
+        assert len(m.hom_node) >= 20000, len(m.hom_node)
+        for keys, target in SHIPPED_TARGETS:
+            found = m.lookup(keys)
+            assert found is not None, (keys, target)
+            homs = {txt for _, txt in m.homophones(keys)}
+            assert found[1] == target or target in homs, (keys, target, found[1], homs)
+            for idx, ch in enumerate(target):
+                syl = keys[2 * idx:2 * idx + 2]
+                assert ch in syl_chars[syl], (keys, target, syl, ch)
+    print(f'{path}: v{m.version}, {len(m.hom_node)} homophones, words add up to {total:.3f}')
 
 
 def main():

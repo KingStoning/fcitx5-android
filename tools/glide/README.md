@@ -1,8 +1,9 @@
 # Language data of glide typing
 
 `app/src/main/res/raw/glide_flypy.bin` holds the words that glide typing can recognize: their 小鹤双拼 (flypy) letters,
-how likely they are, which words and syllables follow each other, and the 墨奇 auxiliary codes. The scripts need Python 3.10 or
-later and numpy. The same input gives the same bytes.
+how likely they are, which words and syllables follow each other, the 墨奇 auxiliary codes, and secondary homophones
+for ambiguous multi-syllable words. `build_model.py` needs Python 3.10 or later and numpy; `glide_model.py`,
+`augment_v3.py`, and `test_model.py` use only the Python standard library. The same input gives the same bytes.
 
 ## Rebuild
 
@@ -23,8 +24,17 @@ python3 build_model.py rime-wanxiang-moqi-fuzhu.zip jieba-0.42.1.tar.gz ../../ap
 python3 test_model.py
 ```
 
-`python3 glide_model.py <file> nihc ni: 'wo>jt' ni+ii gf+` looks up a word, the auxiliary codes of a syllable, what a
-syllable or word costs after another one, and a word as the last one and before others. `--dump` lists all words. `write_model()` in the same file writes a model of any vocabulary with the letters a-z.
+To upgrade an existing v2 `glide_flypy.bin` to v3 (or regenerate the v3 homophone table idempotently) without rebuilding
+the full model from all corpora:
+
+```
+python3 augment_v3.py ../../app/src/main/res/raw/glide_flypy.bin rime-wanxiang-moqi-fuzhu.zip
+python3 test_model.py
+```
+
+`python3 glide_model.py <file> nihc uijm ni: 'wo>jt' ni+ii gf+` looks up a word (with any secondary homophones), the
+auxiliary codes of a syllable, what a syllable or word costs after another one, and a word as the last one and before
+others. `--dump` lists all words. `write_model()` in the same file writes a model of any vocabulary with the letters a-z.
 
 ## How the data is made
 
@@ -83,17 +93,18 @@ Because of FrequencyWords, `glide_flypy.bin` as a whole is licensed under
 > COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 > OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## File format, version 2
+## File format, version 3
 
 Little-endian. A cost is `round(-ln P / costUnit)`.
 
 ```
 header, 64 bytes, rest zero
-  0 u32 magic "GLD1"     4 u32 version 2
+  0 u32 magic "GLD1"     4 u32 version 3
   8 u32 N  trie nodes   12 u32 W  words      16 u32 T  UTF-16 units of text
  20 u32 S  syllables    24 u32 A  aux codes  28 f32 costUnit
  32 u32 C  words that are the first ones of pairs, or 0 without pairs
  36 u32 M  words that are the second ones    40 u32 Q  pairs
+ 44 u32 H  secondary word homophones         48 u32 HT UTF-16 units of homophone text
 sections without padding
  childMask u32[N]   bit c: the node has a child for the letter 'a'+c
  cost      u8[N]    254 = clamped, 255 = no word ends here
@@ -111,7 +122,12 @@ sections without padding
  next        u32[M]   nodes of the second words, ascending
  pairNext    u16[Q]   index in next, ascending for each first word
  pairCost    i8[Q]    added to the cost of the second word, instead of contextCost and bigram
+ homNode     u32[H]   trie nodes of secondary homophones, non-decreasing (missing if H = 0)
+ homDelta    u8[H]    relative cost penalty above wordCost(node): round(max(0, -ln(P_hom / P_primary)) / costUnit)
+ homLen      u8[H]    UTF-16 units of each secondary homophone (2..4)
+ homText     u16[HT]  UTF-16-LE characters of secondary homophones
 ```
 
-Version 1 had no pairs. Nodes are in breadth-first order and children ascend by letter, so the first child of node i is
-1 + the number of bits set in childMask[0..i-1].
+Version 1 had no pairs or word homophones; version 2 had no word homophones (bytes 44..51 are zero). Nodes are in
+breadth-first order and children ascend by letter, so the first child of node i is 1 + the number of bits set in
+childMask[0..i-1].

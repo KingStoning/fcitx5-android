@@ -106,6 +106,7 @@ class GlideProfile {
             letters[i] = letter.toByte()
         }
         if (!trace.load(path, layout, thumb, pull)) return
+        // use the same parameter set as decoding so thumb traces don't inflate variance against finger parameters
         val activeMatcher = if (thumb != null) thumbMatcher else matcher
         activeMatcher.load(trace, this)
         if (activeMatcher.cost(letters, keys.length) == Float.MAX_VALUE) return
@@ -220,18 +221,18 @@ class GlideProfile {
         private const val TYPICAL_ERROR = 1f
         private const val MAX_ERROR = 5f
 
-        private const val MAX_LN_SCALE = 0.3f
+        private const val MAX_LN_SCALE = 0.22f
 
         private const val AUX_RATE = 0.045f
-        private const val AUX_PRIOR = 18f
+        private const val AUX_PRIOR = 25f
         private const val AUX_MEMORY = 120f
 
         /** No higher, or it would be too hard to begin to use auxiliary letters */
-        private const val MAX_AUX_COST = 0.65f
-        private const val MIN_AUX_COST = -3f
+        private const val MAX_AUX_COST = 1.1f
+        private const val MIN_AUX_COST = -1.60f
 
         internal const val MOVE_RATE = 0.22f
-        internal const val REST_RATE = 0.26f
+        internal const val REST_RATE = 0.2f
         private const val REPEAT_PRIOR = 12f
         private const val REPEAT_MEMORY = 60f
         private const val MIN_RATE = 0.06f

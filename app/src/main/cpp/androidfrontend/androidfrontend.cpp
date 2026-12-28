@@ -488,21 +488,53 @@ std::optional<std::string> AndroidFrontend::replaceComposition(
     };
     ic->beginBatch();
     bool complete = eraseUpTo(static_cast<size_t>(std::max(erase, 0)));
-    if (complete) {
+    if (complete && !keys.empty()) {
         auto composed = ic->composedText();
+        auto sig = ic->compositionSignature();
+        int unchangedLower = 0;
+        size_t ignoredKeys = 0;
         for (size_t i = 0; i < keys.size(); i++) {
             const bool accepted = type(keys[i]);
-            auto next = ic->composedText();
-            // Uppercase aux filter keys may be accepted by Rime without changing the visible
-            // preedit text (e.g. when a Lua preedit filter strips aux letters).
-            const bool isAuxKey = keys[i].sym() >= FcitxKey_A && keys[i].sym() <= FcitxKey_Z;
-            if (!accepted || (!isAuxKey && ic->isComposing() && next == composed)) {
-                // it's not ready, or composition is too long: take back those that did arrive
+            if (!accepted) {
+                // it's not ready: take back those that did arrive
                 complete = false;
                 eraseUpTo(i);
                 break;
             }
+            auto next = ic->composedText();
+            auto nextSig = ic->compositionSignature();
+            // Uppercase aux filter keys may be accepted by Rime without changing the visible
+            // preedit text (e.g. when a Lua preedit filter strips aux letters). Under
+            // tone_display / full_pinyin, a single lowercase key after a 1-letter aux
+            // (e.g. `niR` + `x` -> `niRx`) can also merge silently until the next key splits
+            // the syllable (`niRxl` -> `niR` + `xl`).
+            const bool isAuxKey = keys[i].sym() >= FcitxKey_A && keys[i].sym() <= FcitxKey_Z;
+            if (!isAuxKey && ic->isComposing()) {
+                if (next == composed) {
+                    unchangedLower++;
+                    ignoredKeys = (nextSig == sig) ? ignoredKeys + 1 : 0;
+                    if (unchangedLower >= 2 || (i + 1 == keys.size() && nextSig == sig)) {
+                        // composition is too long: take back those that did arrive
+                        complete = false;
+                        eraseUpTo(i + 1 - ignoredKeys);
+                        break;
+                    }
+                } else {
+                    unchangedLower = 0;
+                    ignoredKeys = 0;
+                }
+            } else if (isAuxKey && ic->isComposing() && unchangedLower >= 1 &&
+                       next == composed && nextSig == sig) {
+                // a preceding lowercase key produced no change and this aux key also had no effect
+                complete = false;
+                eraseUpTo(i - ignoredKeys);
+                break;
+            } else {
+                unchangedLower = 0;
+                ignoredKeys = 0;
+            }
             composed = std::move(next);
+            sig = std::move(nextSig);
         }
     }
     ic->endBatch();

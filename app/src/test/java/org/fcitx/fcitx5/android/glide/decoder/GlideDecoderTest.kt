@@ -7,6 +7,7 @@ package org.fcitx.fcitx5.android.glide.decoder
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideAux
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideContext
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideDecoder
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideGrammar
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideModel
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
@@ -15,6 +16,8 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlideResult
 import org.junit.Assert
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Random
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -449,12 +452,16 @@ class GlideDecoderTest {
 
     @Test
     fun nonSyllableAuxGetsDiscount() {
+        val withWord = TestLexicon().word("ni", "你", 5f).word("nipx", "拟票", 8f).aux("ni", "px", '尼', 1f).build()
         val withSyllable = TestLexicon().word("ni", "你", 5f).word("px", "票", 8f).aux("ni", "px", '尼', 1f).build()
         val withoutSyllable = TestLexicon().word("ni", "你", 5f).aux("ni", "px", '尼', 1f).build()
         val path = TestFinger.draw("nipx")
-        val withCost = GlideDecoder(withSyllable).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
+        val withWordCost = GlideDecoder(withWord).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
+        val withSyllableCost = GlideDecoder(withSyllable).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
         val withoutCost = GlideDecoder(withoutSyllable).decode(path, TestFinger.layout, DIRECT).first { it.keys == "niPX" }.cost
-        Assert.assertTrue("without=$withoutCost with=$withCost", withoutCost < withCost - 0.35f)
+        Assert.assertTrue("without=$withoutCost withWord=$withWordCost", withoutCost < withWordCost - 0.35f)
+        Assert.assertTrue("withSyllable=$withSyllableCost withWord=$withWordCost", withSyllableCost < withWordCost - 0.15f)
+        Assert.assertTrue("without=$withoutCost withSyllable=$withSyllableCost", withoutCost < withSyllableCost - 0.10f)
         // Echoing the last syllable letter as the first aux letter (e.g. hcCK) must not get the non-syllable discount
         val echoedWith = TestLexicon().word("hc", "好", 5f).word("ck", "草", 8f).aux("hc", "ck", '蒿', 1f).build()
         val echoedWithout = TestLexicon().word("hc", "好", 5f).aux("hc", "ck", '蒿', 1f).build()
@@ -498,5 +505,189 @@ class GlideDecoderTest {
         val results = decoder.decode(path, narrowLayout, DIRECT)
         assertContract(results)
         Assert.assertEquals("nihc", results[0].keys)
+    }
+
+    @Test
+    fun inlineAuxInsideWordsAndSentences() {
+        val xtXxi = decoder.decode(TestFinger.draw("xtxxi").restOn('t', 350), TestFinger.layout, DIRECT)
+            .also { assertContract(it) }[0]
+        Assert.assertEquals("xtXxi", xtXxi.keys)
+        Assert.assertEquals("学习", xtXxi.text)
+
+        val uiGjm = decoder.decode(TestFinger.draw("uigjm"), TestFinger.layout, DIRECT)
+            .also { assertContract(it) }[0]
+        Assert.assertEquals("uiGjm", uiGjm.keys)
+        Assert.assertEquals("事件", uiGjm.text)
+
+        val taNde = decoder.decode(TestFinger.draw("tande"), TestFinger.layout, DIRECT)
+            .also { assertContract(it) }[0]
+        Assert.assertEquals("taNde", taNde.keys)
+        Assert.assertEquals("她的", taNde.text)
+
+        val woxlxtXxi = decoder.decode(TestFinger.draw("woxlxtxxi").restOn('t', 350), TestFinger.layout, DIRECT)
+            .also { assertContract(it) }[0]
+        Assert.assertEquals("woxlxtXxi", woxlxtXxi.keys)
+        Assert.assertEquals("我想学习", woxlxtXxi.text)
+    }
+
+    @Test
+    fun wordFinalAuxUsesExactHomophoneText() {
+        val best = decoder.decode(TestFinger.draw("uijmrn"), TestFinger.layout, DIRECT)
+            .also { assertContract(it) }[0]
+        Assert.assertEquals("uijmRN", best.keys)
+        Assert.assertEquals("事件", best.text)
+    }
+
+    @Test
+    fun echoSingleLetterAuxRecognizedWithGentlePause() {
+        val cases = listOf(
+            Triple("hd", "hdd", "hdD"),
+            Triple("yc", "ycc", "ycC"),
+            Triple("da", "daa", "daA")
+        )
+        for ((base, echoed, expected) in cases) {
+            Assert.assertEquals(base, decode(base, DIRECT)[0].keys)
+            val paused = TestFinger.draw(echoed).restOn(base.last(), 200)
+            val best = decoder.decode(paused, TestFinger.layout, DIRECT).also { assertContract(it) }[0]
+            Assert.assertEquals(expected, best.keys)
+        }
+    }
+
+    @Test
+    fun pureFlypySixLetterWordsResistInlineAuxHijackWhenAdapted() {
+        val profile = GlideProfile()
+        val auxPath = TestFinger.draw("nirx")
+        repeat(40) { profile.observe(auxPath, TestFinger.layout, "niRX", true, 1f) }
+        val adaptedDecoder = GlideDecoder(model, profile = profile)
+        for (keys in listOf("veyige", "yillge", "buhvui")) {
+            val best = decode(keys, DIRECT, adaptedDecoder)[0]
+            Assert.assertEquals(keys, best.keys)
+        }
+    }
+
+    @Test
+    fun collinearPassOverAuxKeyDoesNotHijackPureWord() {
+        val profile = GlideProfile()
+        val auxPath = TestFinger.draw("nirx")
+        repeat(40) { profile.observe(auxPath, TestFinger.layout, "niRX", true, 1f) }
+        val adaptedDecoder = GlideDecoder(model, profile = profile)
+        // Straight passes without slowdown over collinear inline-aux keys: r->y over t, q->u over w, a->l over k
+        for (keys in listOf("vrye", "jqui", "nali")) {
+            val best = decode(keys, DIRECT, adaptedDecoder)[0]
+            Assert.assertEquals(keys, best.keys)
+        }
+    }
+
+    @Test
+    fun echoNextPureWordResistsInlineAuxHijackWhenAdapted() {
+        val profile = GlideProfile()
+        val auxPath = TestFinger.draw("nirx")
+        repeat(40) { profile.observe(auxPath, TestFinger.layout, "niRX", true, 1f) }
+        val adaptedDecoder = GlideDecoder(model, profile = profile)
+        for (keys in listOf("xtxi", "woxlxtxi")) {
+            val best = decode(keys, DIRECT, adaptedDecoder)[0]
+            Assert.assertEquals(keys, best.keys)
+        }
+    }
+
+    @Test
+    fun doubleLetterTwoAuxEndDwellBeatsSingleAux() {
+        Assert.assertEquals("dcZ", decode("dcz", DIRECT)[0].keys)
+        val withEndDwell = decoder.decode(TestFinger.draw("dczz").restOn('z', 250), TestFinger.layout, DIRECT)
+            .also { assertContract(it) }
+        Assert.assertEquals("dcZZ", withEndDwell[0].keys)
+        Assert.assertEquals("道", withEndDwell[0].text)
+    }
+
+    private fun grammarFile(vararg entries: Pair<String, Float>): ByteBuffer {
+        val units = IntArray(1 shl 14)
+        val used = BooleanArray(units.size)
+        used[0] = true
+        fun place(node: Int, label: Int, items: List<Pair<List<Int>, Float>>) {
+            val children = items.groupBy { it.first.firstOrNull() ?: 0 }
+            val offset = (1 until 0x2000).first { off -> children.keys.none { used[node xor off xor it] } }
+            children.keys.forEach { used[node xor offset xor it] = true }
+            units[node] = label or (if (0 in children) 1 shl 8 else 0) or (offset shl 10)
+            for ((next, below) in children) {
+                val child = node xor offset xor next
+                if (next == 0) {
+                    units[child] = (below[0].second * 10000).toInt() or (1 shl 31)
+                } else {
+                    place(child, next, below.map { it.first.drop(1) to it.second })
+                }
+            }
+        }
+        place(0, 0, entries.map { (text, weight) ->
+            text.flatMap { ch ->
+                when {
+                    ch.code < 0x80 -> listOf(ch.code)
+                    ch.code and 0xff == 0 -> listOf(0xe1, (ch.code ushr 8) + 0x40)
+                    else -> listOf((ch.code ushr 8) + 0x40, ch.code and 0xff)
+                }
+            } to weight
+        })
+        val file = ByteBuffer.allocate(44 + 4 * units.size).order(ByteOrder.LITTLE_ENDIAN)
+        file.put("Rime::Grammar/1.0".toByteArray()).putInt(36, units.size).putInt(40, 4)
+        units.forEachIndexed { i, unit -> file.putInt(44 + 4 * i, unit) }
+        return file
+    }
+
+    @Test
+    fun grammarScoresSingleSyllablePureHomophonesWithinDelta() {
+        val lexicon = TestLexicon()
+            .word("er", "二", 6f)
+            .aux("er", "aa", '二', 0.2f)
+            .aux("er", "er", '耳', 0.8f) // delta ~0.78 <= 2.0 (scored)
+            .aux("er", "bb", '饵', 2.2f) // delta ~2.80 > 2.0 (excluded)
+            .word("et", "鹅", 6f)
+            .aux("et", "aa", '鹅', 0.2f)
+            .word("yz", "右", 5f)
+            .build()
+        val grammar = GlideGrammar.open(grammarFile("右耳" to 20f, "鱼饵" to 20f, "白鹅" to 20f))!!
+        val grammarDecoder = GlideDecoder(lexicon, grammar)
+        val layout = TestFinger.layout
+        val x = layout.centerX['e' - 'a']
+        val between = TestFinger.path((0..20).map {
+            Triple(x + 1.5f * layout.keyWidth * it / 20, layout.centerY['e' - 'a'], 8 * it)
+        })
+
+        // Secondary homophone '耳' within delta <= 2.0f lifts pure single-syllable "er" over "et"
+        val rightRes = grammarDecoder.decode(between, layout, GlideContext(previousText = "右"))
+            .also { assertContract(it) }
+        Assert.assertEquals("er", rightRes[0].keys)
+        val unknownRes = grammarDecoder.decode(between, layout, GlideContext(previousText = "无"))
+            .also { assertContract(it) }
+        val erRightCost = rightRes.first { it.keys == "er" }.cost
+        val erUnknownCost = unknownRes.first { it.keys == "er" }.cost
+        Assert.assertTrue("right=$erRightCost unknown=$erUnknownCost", erRightCost < erUnknownCost - 0.8f)
+
+        // Control: primary character match still selects "et"
+        Assert.assertEquals("et", grammarDecoder.decode(between, layout, GlideContext(previousText = "白"))[0].keys)
+
+        // Secondary homophone '饵' beyond MAX_GRAMMAR_HOMOPHONE_DELTA (2.0f) must not be credited
+        val erFishCost = grammarDecoder.decode(between, layout, GlideContext(previousText = "鱼"))
+            .first { it.keys == "er" }.cost
+        Assert.assertEquals(erUnknownCost, erFishCost, 1e-4f)
+
+        // Aux-disambiguated single-char word is not pure and must not expand homophones
+        val auxPath = TestFinger.draw("eraa")
+        val erAuxRight = grammarDecoder.decode(auxPath, layout, GlideContext(GlideAux.Direct, previousText = "右"), 8)
+            .first { it.keys == "erAA" }.cost
+        val erAuxUnknown = grammarDecoder.decode(auxPath, layout, GlideContext(GlideAux.Direct, previousText = "无"), 8)
+            .first { it.keys == "erAA" }.cost
+        Assert.assertEquals(erAuxUnknown, erAuxRight, 1e-4f)
+
+        // Pass 2 multi-word trace also scores pure single-syllable homophones and remains cache-consistent
+        val multiPath = TestFinger.draw("yzer")
+        val withHom = grammarDecoder.decode(multiPath, layout).also { assertContract(it) }
+        val withHomRepeat = grammarDecoder.decode(multiPath, layout).also { assertContract(it) }
+        Assert.assertEquals("yzer", withHom[0].keys)
+        Assert.assertEquals(withHom[0].cost, withHomRepeat[0].cost, 1e-6f)
+        val withoutHomGrammar = GlideGrammar.open(grammarFile("白鹅" to 20f))!!
+        val withoutHom = GlideDecoder(lexicon, withoutHomGrammar).decode(multiPath, layout)
+        Assert.assertTrue(
+            "withHom=${withHom[0].cost} withoutHom=${withoutHom[0].cost}",
+            withHom[0].cost < withoutHom[0].cost - 0.8f
+        )
     }
 }

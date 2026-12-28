@@ -33,6 +33,7 @@ class GlideGrammar private constructor(
     private val cachedContextNode = IntArray(MAX_CONTEXT_CHARS)
     private val cachedContextChars = IntArray(MAX_CONTEXT_CHARS)
     private var cachedContextCount = 0
+    private var lastPreparedContext: String? = null
 
     /** Separate scratch buffers for [endWeight] and [exactWeight] so they never disturb prepared context state */
     private val endBytes = ByteArray(MAX_GRAM_CHARS * MAX_CHARACTER_BYTES)
@@ -92,6 +93,7 @@ class GlideGrammar private constructor(
      * so repeated [queryPrepared] calls share the context prefix traversal.
      */
     internal fun prepareContext(context: String) {
+        if (context == lastPreparedContext) return
         var from = context.length
         var count = 0
         while (from > 0 && count < MAX_CONTEXT_CHARS) {
@@ -115,6 +117,7 @@ class GlideGrammar private constructor(
             cachedContextNode[i] = node
             cachedContextChars[i] = count - i
         }
+        lastPreparedContext = context
     }
 
     /**
@@ -139,79 +142,73 @@ class GlideGrammar private constructor(
         if (wordChars == 0) return 0f
         val isWholeWord = next == word.length
 
-        var found = false
-        var bestSurplus = Float.NEGATIVE_INFINITY
-        var bestLen = 0
-        var bestWeight = 0f
+        var fullFound = false
+        var bestFullSurplus = Float.NEGATIVE_INFINITY
+        var bestFullLen = 0
+        var bestFullWeight = 0f
 
-        // Pass 1: full word matches only (no partial-word leakage)
-        if (isWholeWord) {
-            for (i in 0 until cachedContextCount) {
-                var node = cachedContextNode[i]
-                if (node < 0) continue
-                val totalLen = cachedContextChars[i] + wordChars
-                if (totalLen > MAX_GRAM_CHARS) continue
-                var pos = 0
-                while (pos < wordEnd && node >= 0) {
+        var prefFound = false
+        var bestPrefSurplus = Float.NEGATIVE_INFINITY
+        var bestPrefLen = 0
+        var bestPrefWeight = 0f
+
+        // Single-pass traversal over each cached context suffix, tracking full-word and prefix matches together
+        for (i in 0 until cachedContextCount) {
+            var node = cachedContextNode[i]
+            if (node < 0) continue
+            val ctxChars = cachedContextChars[i]
+            if (fullFound && ctxChars + wordChars > MAX_GRAM_CHARS) continue
+            var pos = 0
+            for (c in 0 until wordChars) {
+                val totalLen = ctxChars + c + 1
+                if (totalLen > MAX_GRAM_CHARS) break
+                val end = wordCharEnd[c]
+                while (pos < end && node >= 0) {
                     node = child(node, wordBytes[pos++])
                 }
-                if (node >= 0) {
-                    val raw = value(node)
-                    if (raw > 0) {
-                        val w = raw / VALUE_SCALE
-                        val surplus = (w - NEUTRAL[totalLen]) + (totalLen - 2) * LENGTH_SPECIFICITY_BONUS
-                        if (!found || isBetterMatch(surplus, totalLen, w, bestSurplus, bestLen, bestWeight)) {
-                            found = true
-                            bestSurplus = surplus
-                            bestLen = totalLen
-                            bestWeight = w
+                if (node < 0) break
+                val isFull = isWholeWord && c == wordChars - 1
+                if (fullFound && !isFull) continue
+                val raw = value(node)
+                if (raw > 0) {
+                    val w = raw / VALUE_SCALE
+                    val surplus = (w - NEUTRAL[totalLen]) + (totalLen - 2) * LENGTH_SPECIFICITY_BONUS
+                    if (isFull) {
+                        if (!fullFound || isBetterMatch(
+                                surplus, totalLen, w, bestFullSurplus, bestFullLen, bestFullWeight
+                            )
+                        ) {
+                            fullFound = true
+                            bestFullSurplus = surplus
+                            bestFullLen = totalLen
+                            bestFullWeight = w
+                        }
+                    } else if (!fullFound) {
+                        if (!prefFound || isBetterMatch(
+                                surplus, totalLen, w, bestPrefSurplus, bestPrefLen, bestPrefWeight
+                            )
+                        ) {
+                            prefFound = true
+                            bestPrefSurplus = surplus
+                            bestPrefLen = totalLen
+                            bestPrefWeight = w
                         }
                     }
                 }
-            }
-            if (found) {
-                lastWeight = bestWeight
-                lastLength = bestLen
-                lastFullMatch = true
-                return bestWeight
             }
         }
 
-        // Pass 2: fallback to character-boundary prefix matches of [word]
-        val maxPrefixChars = if (isWholeWord) wordChars - 1 else wordChars
-        if (maxPrefixChars > 0) {
-            for (i in 0 until cachedContextCount) {
-                var node = cachedContextNode[i]
-                if (node < 0) continue
-                val ctxChars = cachedContextChars[i]
-                var pos = 0
-                for (c in 0 until maxPrefixChars) {
-                    val totalLen = ctxChars + c + 1
-                    if (totalLen > MAX_GRAM_CHARS) break
-                    val end = wordCharEnd[c]
-                    while (pos < end && node >= 0) {
-                        node = child(node, wordBytes[pos++])
-                    }
-                    if (node < 0) break
-                    val raw = value(node)
-                    if (raw > 0) {
-                        val w = raw / VALUE_SCALE
-                        val surplus = (w - NEUTRAL[totalLen]) + (totalLen - 2) * LENGTH_SPECIFICITY_BONUS
-                        if (!found || isBetterMatch(surplus, totalLen, w, bestSurplus, bestLen, bestWeight)) {
-                            found = true
-                            bestSurplus = surplus
-                            bestLen = totalLen
-                            bestWeight = w
-                        }
-                    }
-                }
-            }
-            if (found) {
-                lastWeight = bestWeight
-                lastLength = bestLen
-                lastFullMatch = false
-                return bestWeight
-            }
+        if (fullFound) {
+            lastWeight = bestFullWeight
+            lastLength = bestFullLen
+            lastFullMatch = true
+            return bestFullWeight
+        }
+        if (prefFound) {
+            lastWeight = bestPrefWeight
+            lastLength = bestPrefLen
+            lastFullMatch = false
+            return bestPrefWeight
         }
 
         return 0f

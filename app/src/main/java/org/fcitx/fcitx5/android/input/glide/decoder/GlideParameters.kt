@@ -50,7 +50,7 @@ internal class GlideParameters {
 
     /** Hypotheses per letter, and how much worse than the best one they may be */
     @JvmField var beamSize = 400
-    @JvmField var beamWidth = 14.5f
+    @JvmField var beamWidth = 14f
 
     // Costs of what people type, also used for the final result
 
@@ -70,31 +70,63 @@ internal class GlideParameters {
     /** Weight of [GlideModel.bigramCost] for words that are not known to follow the word before them */
     @JvmField var syllableWeight = 0.3f
 
-    /** Auxiliary letters after a word with one syllable, and after a longer one */
-    @JvmField var auxAfterSyllableCost = 2.4f
-    @JvmField var auxAfterWordCost = 3.8f
+    /** Auxiliary letters after a word with one syllable, after a longer one, and inside a multi-syllable word */
+    @JvmField var auxAfterSyllableCost = 2.55f
+    @JvmField var auxAfterWordCost = 3.10f
+    @JvmField var auxInWordCost = 2.55f
+
+    /** Final cost for v3-verified in-word aux after refunding standalone auxFirstCost/auxScoreCost */
+    @JvmField var auxInWordVerifiedCost = 2.90f
+
+    /** Extra cost for 2-letter vs 1-letter verified in-word aux to prevent stray adjacent keys hijacking 1-letter inline aux */
+    @JvmField var auxInWordTwoExtraCost = 0.45f
 
     /** The same when there is another word before or after it: who chooses characters that way glides single words */
-    @JvmField var auxInPhraseCost = 2f
+    @JvmField var auxInPhraseCost = 1.15f
+
+    /** Surcharge when an inline-aux word appears inside a multi-word sentence */
+    @JvmField var auxInWordPhraseCost = 0.30f
 
     /** Only the first auxiliary letter, or both */
-    @JvmField var auxOneLetterCost = 0.55f
-    @JvmField var auxTwoLettersCost = 0.0f
+    @JvmField var auxOneLetterCost = 0.05f
+    @JvmField var auxTwoLettersCost = 0.00f
 
-    /** Discount for 2-letter auxiliary codes that cannot form a valid syllable */
-    @JvmField var auxNonSyllableDiscount = 0.55f
+    /** Discounts for 2-letter auxiliary codes that cannot form a valid syllable or collide with a word */
+    @JvmField var auxNonSyllableDiscount = 0.50f
+    @JvmField var auxNonWordDiscount = 0.30f
+
+    /** Fallback cost for non-primary in-word aux on v1/v2 models without a word homophone table */
+    @JvmField var auxNonPrimaryWordCost = 1.80f
+
+    /** Discount on [auxAfterWordCost] when word-final aux matches a real v3 dictionary homophone */
+    @JvmField var auxVerifiedWordDiscount = 0.50f
 
     /**
      * What a rest of the finger on the last key before auxiliary letters is worth, and the time in ms from which on
      * it counts at all or completely. Real people rest without such an intention, too: longer than the first time at
      * 3 to 12 % of the keys in the middle of a trace, longer than the second one at about 1 %.
      */
-    @JvmField var auxRestWeight = 3.8f
-    @JvmField var searchAuxRestWeight = 2.6f
-    @JvmField var auxRestTime = 200f
-    @JvmField var auxLongRestTime = 400f
-    @JvmField var auxRepeatedEndRestTime = 320f
-    @JvmField var auxRepeatedEndLongRestTime = 520f
+    @JvmField var auxRestWeight = 4.5f
+    @JvmField var searchAuxRestWeight = 3.0f
+    @JvmField var auxRestTime = 195f
+    @JvmField var auxLongRestTime = 315f
+    @JvmField var auxRepeatedEndRestTime = 285f
+    @JvmField var auxRepeatedEndLongRestTime = 435f
+    @JvmField var auxEchoEndRestTime = 110f
+    @JvmField var auxEchoEndLongRestTime = 225f
+    @JvmField var auxEchoEndRestWeight = 4.35f
+
+    /** Extra credit for echo 1-aux end key with clear circle/out-and-back return */
+    @JvmField var auxEchoEndMoveBonus = 2.10f
+
+    /** End-dwell credit for double-letter 2-aux like dcZZ/hcKK */
+    @JvmField var doubleAuxEndRestWeight = 1.85f
+
+    /** Firewall penalty for interior collinear pass-through aux followed by non-aux without pre-aux pause */
+    @JvmField var auxCollinearPassCost = 2.60f
+
+    /** Firewall penalty for echo-next in-word aux like xtXxi without pre-aux pause, repeat move, or clear repeat dwell */
+    @JvmField var auxEchoNextNoRepeatCost = 1.60f
 
     /** Completing the syllable that was started before the trace, or leaving it alone */
     @JvmField var completePendingCost = 0.4f
@@ -154,8 +186,8 @@ internal class GlideParameters {
      * Some people (see [GlideProfile.restRate]) stay longer on a key they mean twice. How much more likely it is then
      * is the time at the key, relative to [normalDwell], to the power of [dwellWeight], up to [maxDwellOdds] (ln)
      */
-    @JvmField var dwellWeight = 3.8f
-    @JvmField var maxDwellOdds = 4.2f
+    @JvmField var dwellWeight = 3.4f
+    @JvmField var maxDwellOdds = 3.5f
 
     /**
      * Others draw a small circle there or go somewhere and back ([GlideProfile.moveRate]). How much more likely that
@@ -181,7 +213,7 @@ internal class GlideParameters {
      * deviation) the finger comes to the point where it left
      */
     @JvmField var circleCost = 0.6f
-    @JvmField var excursionCost = 0.28f
+    @JvmField var excursionCost = 0.4f
     @JvmField var returnSigma = 0.3f
 
     /** The same if the finger never went farther than that from the only key of the trace */
@@ -193,13 +225,13 @@ internal class GlideParameters {
     @JvmField var maxExcursionDwell = 1.2f
 
     /** An auxiliary letter doesn't need a circle or the like to hit the key of the letter before it */
-    @JvmField var auxMoveCost = 2.0f
+    @JvmField var auxMoveCost = 3.0f
 
     /** Time at a key that is not repeated (ln, relative to the pace of the trace): where the finger turns back,
      *  and how much it differs at the start, at the end and on a straight line */
     @JvmField var normalDwell = 0.92f
     @JvmField var normalDwellStart = -0.85f
-    @JvmField var normalDwellEnd = -0.62f
+    @JvmField var normalDwellEnd = -0.25f
     @JvmField var normalDwellStraight = -0.22f
 
     /** Weight of the language costs against those of the trace */
@@ -212,12 +244,12 @@ internal class GlideParameters {
      * `-ln (P(word | text before it) / P(word))` as a function of the weight in the grammar model, normalized by
      * matched n-gram length (2, 3, 4, 5+ chars), slope, and the cost of a combination that is not in the grammar model
      */
-    @JvmField var grammarNeutral2 = 10.4f
-    @JvmField var grammarNeutral3 = 13.8f
-    @JvmField var grammarNeutral4 = 16.4f
-    @JvmField var grammarNeutral5 = 20.0f
-    @JvmField var grammarSlope = 0.32f
-    @JvmField var grammarMissingCost = 0.78f
+    @JvmField var grammarNeutral2 = 10.6f
+    @JvmField var grammarNeutral3 = 14.0f
+    @JvmField var grammarNeutral4 = 16.6f
+    @JvmField var grammarNeutral5 = 19.8f
+    @JvmField var grammarSlope = 0.28f
+    @JvmField var grammarMissingCost = 1.05f
 
     /** How much more likely somebody draws this circle of the trace on a repeated key than elsewhere (ln) */
     fun circleOdds(trace: GlideTrace, circle: Int): Float {
@@ -274,7 +306,7 @@ internal class GlideParameters {
         private const val SECOND_ROUND = 7.5f
 
         /** Somebody who goes back to where he came from turns by this much at least, in radians */
-        private const val CLEAR_RETURN = 2.4f
+        internal const val CLEAR_RETURN = 2.4f
 
         /**
          * For the thumb of the hand that holds the phone. Fitted to strokes of 203 people who swiped that way ("How We

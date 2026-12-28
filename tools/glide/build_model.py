@@ -17,7 +17,10 @@ import unicodedata
 import zipfile
 import zlib
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 from glide_model import Model, write_model
 
@@ -492,7 +495,52 @@ def aux_entries(aux, syllables, min_weight=5.0, primary=None):
             yield syllable, code, -math.log(score / total), char
 
 
-def build(wanxiang, jieba, dialogues, subtitles, drama, path, count, max_pairs):
+HOMOPHONE_MAX_PER_NODE = {2: 4, 3: 2, 4: 2}
+DEFAULT_MAX_HOMOPHONES = 30000
+HOMOPHONE_MIN_RATIO = 0.01
+
+
+def word_homophones(probability, codes, max_homophones=DEFAULT_MAX_HOMOPHONES, min_ratio=HOMOPHONE_MIN_RATIO):
+    """Selects top secondary homophones (keys, delta_cost, text) for ambiguous 2..4 char words."""
+    grouped = collections.defaultdict(dict)
+    for (text, keys), p in probability.items():
+        if keys in codes and 2 <= len(text) <= 4 and p > 0:
+            grouped[keys][text] = grouped[keys].get(text, 0.0) + p
+    candidates = []
+    for keys, dist in grouped.items():
+        wcost, primary = codes[keys]
+        nchars = len(primary)
+        if not 2 <= nchars <= 4:
+            continue
+        primary_p = dist.get(primary, 0.0)
+        total_p = sum(dist.values())
+        if total_p <= 0.0:
+            continue
+        ref_p = primary_p if primary_p > 0.0 else max(dist.values())
+        secondary = [(p, txt) for txt, p in dist.items() if txt != primary and len(txt) == nchars]
+        if not secondary:
+            continue
+        secondary.sort(key=lambda item: (-item[0], item[1]))
+        cap = HOMOPHONE_MAX_PER_NODE[nchars]
+        kept = 0
+        for p, txt in secondary:
+            ratio = p / ref_p
+            if ratio < min_ratio:
+                break
+            eff_p = math.exp(-wcost) * (p / total_p)
+            delta = max(0.0, -math.log(ratio))
+            candidates.append((eff_p, keys, delta, txt))
+            kept += 1
+            if kept >= cap:
+                break
+    candidates.sort(key=lambda item: (-item[0], item[1], item[3]))
+    return [(keys, delta, txt) for _, keys, delta, txt in candidates[:max_homophones]]
+
+
+def build(wanxiang, jieba, dialogues, subtitles, drama, path, count, max_pairs,
+          max_homophones=DEFAULT_MAX_HOMOPHONES):
+    if np is None:
+        raise RuntimeError('numpy is required to run build_model.py')
     words, aux, phrases = read_wanxiang(wanxiang)
     jieba = read_jieba(jieba)
     conversations = []
@@ -516,8 +564,9 @@ def build(wanxiang, jieba, dialogues, subtitles, drama, path, count, max_pairs):
     ratio = bigram_ratio(phrases, probability, syllables, first / first.sum())
     pairs = word_pairs(pairs, followed, ended, phrase_pairs(words, jieba), probability, codes, max_pairs)
     primary = {k: t for k, (_, t) in codes.items() if len(k) == 2}
+    homophones = word_homophones(probability, codes, max_homophones=max_homophones)
     size = write_model(path + '.tmp', [(k, c, t) for k, (c, t) in codes.items()], syllables, -np.log(ratio),
-                       aux_entries(aux, set(syllables), primary=primary), pairs)
+                       aux_entries(aux, set(syllables), primary=primary), pairs, homophones=homophones)
     os.replace(path + '.tmp', path)
     model = Model(path)
     with open(path, 'rb') as f:
@@ -525,7 +574,8 @@ def build(wanxiang, jieba, dialogues, subtitles, drama, path, count, max_pairs):
     lengths = collections.Counter(len(k) // 2 for k in codes)
     print(f'{size} bytes, {deflated} deflated, {len(model.child_mask)} nodes, {len(codes)} codes '
           f'{dict(sorted(lengths.items()))}, {len(syllables)} syllables, {len(model.aux_a)} aux codes, '
-          f'{len(model.pair_next)} pairs of {len(model.context)} and {len(model.next)} words')
+          f'{len(model.pair_next)} pairs of {len(model.context)} and {len(model.next)} words, '
+          f'{len(model.hom_node)} homophones')
 
 
 def main():
@@ -538,8 +588,11 @@ def main():
     parser.add_argument('--drama', help='data directory of CPED')
     parser.add_argument('--count', type=int, default=700000, help='number of codes')
     parser.add_argument('--pairs', type=int, default=400000, help='number of pairs of words')
+    parser.add_argument('--homophones', type=int, default=DEFAULT_MAX_HOMOPHONES,
+                        help='number of secondary word homophones')
     args = parser.parse_args()
-    build(args.wanxiang, args.jieba, args.dialogues, args.subtitles, args.drama, args.output, args.count, args.pairs)
+    build(args.wanxiang, args.jieba, args.dialogues, args.subtitles, args.drama, args.output,
+          args.count, args.pairs, args.homophones)
 
 
 if __name__ == '__main__':

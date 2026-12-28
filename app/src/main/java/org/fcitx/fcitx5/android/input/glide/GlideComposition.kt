@@ -46,7 +46,8 @@ class GlideComposition {
         state = when {
             after.isEmpty() -> State("")
             !s.known -> State(after, known = false)
-            letter in 'A'..'Z' && s.pendingInitial == NONE -> s.copy(signature = after)
+            letter in 'A'..'Z' && s.pendingInitial == NONE && s.previousSyllable.isNotEmpty() ->
+                s.copy(signature = after)
             letter !in 'a'..'z' -> State(after, known = false)
             s.pendingInitial == NONE -> s.copy(signature = after, pendingInitial = letter)
             else -> State(after, previousSyllable = "${s.pendingInitial}$letter")

@@ -7,7 +7,6 @@ package org.fcitx.fcitx5.android.input.glide.decoder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
-import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -23,7 +22,7 @@ internal class GlideTrace {
     /** What is measured as 1, in the coordinate space of the trace */
     private var unit = 1f
 
-    /** Vertical key aspect ratio (keyHeight / unit), clamped to [1, 1.8] */
+    /** Vertical key aspect ratio (keyHeight / unit), clamped to [1, 2.2] */
     var aspectY = 1f
         private set
 
@@ -124,7 +123,7 @@ internal class GlideTrace {
     private fun loadKeys(layout: GlideLayout): Boolean {
         unit = min(layout.keyWidth, MAX_WIDTH_TO_HEIGHT * layout.keyHeight)
         if (!(unit > 0f) || unit.isInfinite()) return false
-        aspectY = (layout.keyHeight / unit).coerceIn(1f, 1.8f)
+        aspectY = (layout.keyHeight / unit).coerceIn(1f, 2.2f)
         if (layout.centerX.size < keyX.size || layout.centerY.size < keyY.size) return false
         for (i in keyX.indices) {
             keyX[i] = (layout.centerX[i] - layout.centerX[0]) / unit
@@ -366,10 +365,9 @@ internal class GlideTrace {
             stops.fill(0f, 0, size + 1)
             return
         }
-        val speedReach = if (size < 5) 1 else SPEED_REACH
         for (i in 0 until size) {
-            val from = max(i - speedReach, 0)
-            val to = min(i + speedReach, size - 1)
+            val from = max(i - SPEED_REACH, 0)
+            val to = min(i + SPEED_REACH, size - 1)
             speed[i] = (to - from) * step / max(time[to] - time[from], MIN_DURATION)
         }
         // highest speed in the neighbourhood, first before each point, then after it
@@ -408,19 +406,21 @@ internal class GlideTrace {
         }
         // from less than half to more than double the average speed, beyond that it says nothing more
         lnSpeed = ln(AVERAGE_PACE / pace).coerceIn(-1f, 1f)
-        val shortScale = if (length < DWELL_SIZE) length / DWELL_SIZE else 1f
         for (i in 0 until size) {
             var from = i
             while (from > 0 && isNear(i, from - 1, REST_SIZE)) from--
             var to = i
             while (to < size - 1 && isNear(i, to + 1, REST_SIZE)) to++
-            rest[i] = max(time[to] - time[from], MIN_DURATION)
+            val restTime = max(time[to] - time[from], MIN_DURATION)
+            val restDist = (to - from) * step
+            val restPace = (time[size - 1] - restTime + AVERAGE_PACE) / (length - restDist + 1f)
+            rest[i] = if (restDist <= 0f) restTime else max(0f, restTime - restDist * restPace)
             while (from > 0 && isNear(i, from - 1, DWELL_SIZE)) from--
             while (to < size - 1 && isNear(i, to + 1, DWELL_SIZE)) to++
             val near = max(time[to] - time[from], MIN_DURATION)
             // the pace elsewhere, more or less the usual one if there is not much of it
             val paceElsewhere = (time[size - 1] - near + AVERAGE_PACE) / (length - (to - from) * step + 1)
-            dwell[i] = ln(near / paceElsewhere) * shortScale
+            dwell[i] = ln(near / paceElsewhere)
         }
     }
 
@@ -432,9 +432,6 @@ internal class GlideTrace {
         for (i in max(point - REST_REACH, 0)..min(point + REST_REACH, size - 1)) longest = max(longest, rest[i])
         return longest
     }
-
-    /** [restNear] normalized for fast gliders so their pauses get credit without inflating normal-speed rests */
-    fun paceRestNear(point: Int): Float = restNear(point) * if (lnSpeed > 0.25f) exp(0.25f * (lnSpeed - 0.25f)) else 1f
 
     private fun accumulate() {
         for (i in 0 until size) {
@@ -459,10 +456,11 @@ internal class GlideTrace {
     fun bend(from: Int, to: Int): Float {
         val n = to - from
         if (n < 2) return 0f
+        val invN = 1.0 / n
         val x0 = x[from].toDouble()
         val y0 = y[from].toDouble()
-        val vx = (x[to] - x0) / n
-        val vy = (y[to] - y0) / n
+        val vx = (x[to] - x0) * invN
+        val vy = (y[to] - y0) * invN
         // sums over the points between from and to of p = position - (x0, y0): p^2 and i * p
         val inner = n - 1
         val dx = sumX[to] - sumX[from + 1]
@@ -473,7 +471,7 @@ internal class GlideTrace {
         val ix = sumIndexX[to] - sumIndexX[from + 1] - from * dx - x0 * indexSum
         val iy = sumIndexY[to] - sumIndexY[from + 1] - from * dy - y0 * indexSum
         val total = square - 2 * (vx * ix + vy * iy) + (vx * vx + vy * vy) * indexSquare
-        return max(total / n, 0.0).toFloat()
+        return max(total * invN, 0.0).toFloat()
     }
 
     companion object {
@@ -492,13 +490,13 @@ internal class GlideTrace {
 
         /** Direction and speed are measured between points that are this many steps away */
         private const val TURN_REACH = 3
-        private const val SPEED_REACH = 2
+        private const val SPEED_REACH = 1
 
         /** Steps to both sides in which the finger must have been faster to count as slow-down */
         private const val PEAK_REACH = 9
 
         /** Radius in which time counts for [rest] and [dwell], in key widths */
-        private const val REST_SIZE = 0.4f
+        private const val REST_SIZE = 0.20f
         const val DWELL_SIZE = 0.8f
 
         /** People also go a bit away from a key and back if they mean it twice, on small keys as far as the next one */
@@ -539,7 +537,7 @@ internal class GlideTrace {
         private const val CIRCLE_REACH = 2
 
         /** Steps to both sides of a key where a rest still belongs to it */
-        private const val REST_REACH = 4
+        private const val REST_REACH = 6
 
         /** in ms per key width */
         private const val AVERAGE_PACE = 130f

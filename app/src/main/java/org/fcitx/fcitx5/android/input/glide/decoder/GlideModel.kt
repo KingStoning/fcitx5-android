@@ -44,7 +44,12 @@ class GlideModel private constructor(
     /** Nodes of the words in the lists, ascending. The lists contain indices in here, ascending */
     private val nextNodes: IntArray,
     private val pairNext: CharArray,
-    private val pairCost: ByteArray
+    private val pairCost: ByteArray,
+    /** Secondary homophones of multi-syllable words, grouped by trie node ascending */
+    private val homNode: IntArray,
+    private val homDelta: ByteArray,
+    private val homLen: ByteArray,
+    private val homText: CharArray
 ) {
     /** Children of a node are consecutive and ordered by letter, this is the index of the first one */
     internal val firstChild = IntArray(childMask.size)
@@ -52,17 +57,23 @@ class GlideModel private constructor(
     /** Lowest word cost in the subtree of a node, the node itself included */
     private val bestCost = ByteArray(childMask.size)
 
+    /** Lowest word cost among proper descendants of a node (excluding the node itself) */
+    private val minChildCost = ByteArray(childMask.size)
+
     /** Number of words before every [BLOCK]th node, and text length before every [BLOCK]th word */
     private val wordsBefore: IntArray
     private val textBefore: IntArray
+    private val homTextBefore: IntArray
 
     private val syllableCount = syllableCodes.size
     private val syllableIndex = ShortArray(LETTERS * LETTERS) { -1 }
 
+    /** Trie node of each two-letter syllable, or -1 */
+    private val syllableNodes = IntArray(syllableCodes.size) { -1 }
+
     /** Context of each syllable, or -1 */
     private val syllableContext = IntArray(syllableCodes.size) { -1 }
     private val contextOfText = HashMap<String, Int>(2 * contextNodes.size)
-    private val charToSyllableContext = HashMap<Char, Int>()
 
     /** Minimum pair cost (capped at <= 0) for each context */
     private val minPairCost = FloatArray(contextNodes.size)
@@ -70,12 +81,24 @@ class GlideModel private constructor(
     /** Reweighted auxiliary code costs that flatten frequency skew and dampen the #1 homophone */
     private val auxScoreCost = FloatArray(auxCost.size)
 
+    /** Precomputed 1-letter auxiliary code lookup tables per syllable */
+    private val auxFirstMask = IntArray(syllableCodes.size)
+    private val auxFirstOffset = IntArray(syllableCodes.size + 1)
+    private val auxFirstCost: FloatArray
+    private val auxFirstBest: IntArray
+    private val auxFirstEntryStart: IntArray
+
+    /** Lazily cached [inWordAuxFirstMask] for sylIdx == 0 per syllable (-1 if uncomputed) */
+    private val syl0InWordAuxMask = IntArray(syllableCodes.size) { -1 }
+
     /** Top-K homophone characters and their relative prior penalties per syllable */
     private val homophoneChars = Array(syllableCodes.size) { EMPTY_CHARS }
     private val homophoneCosts = Array(syllableCodes.size) { EMPTY_FLOATS }
 
     val nodeCount get() = childMask.size
     val wordCount get() = textLength.size
+    internal val hasWordHomophones: Boolean get() = homNode.isNotEmpty()
+    internal val wordHomophoneCount: Int get() = homNode.size
 
     init {
         var next = 1
@@ -89,11 +112,12 @@ class GlideModel private constructor(
         check(next == childMask.size) { "$next nodes in the trie instead of ${childMask.size}" }
 
         for (i in childMask.indices.reversed()) {
-            var best = cost[i].toInt() and 0xff
+            var bestChild = NO_WORD.toInt() and 0xff
             for (child in firstChild[i] until firstChild[i] + Integer.bitCount(childMask[i])) {
-                best = minOf(best, bestCost[child].toInt() and 0xff)
+                bestChild = minOf(bestChild, bestCost[child].toInt() and 0xff)
             }
-            bestCost[i] = best.toByte()
+            minChildCost[i] = bestChild.toByte()
+            bestCost[i] = minOf(bestChild, cost[i].toInt() and 0xff).toByte()
         }
 
         wordsBefore = IntArray(cost.size / BLOCK + 1)
@@ -112,10 +136,25 @@ class GlideModel private constructor(
         }
         check(units == textPool.size) { "$units characters of text instead of ${textPool.size}" }
 
+        check(homNode.size == homDelta.size && homNode.size == homLen.size) { "bad word homophone tables" }
+        for (i in homNode.indices) {
+            check(i == 0 || homNode[i - 1] <= homNode[i]) { "bad order of word homophones" }
+            check(homNode[i] in childMask.indices && isWord(homNode[i])) { "bad word homophone node" }
+            check((homLen[i].toInt() and 0xff) > 0) { "empty word homophone text" }
+        }
+        homTextBefore = IntArray(homLen.size / BLOCK + 1)
+        var homUnits = 0
+        for (i in homLen.indices) {
+            if (i % BLOCK == 0) homTextBefore[i / BLOCK] = homUnits
+            homUnits += homLen[i].toInt() and 0xff
+        }
+        check(homUnits == homText.size) { "$homUnits homophone characters instead of ${homText.size}" }
+
         for (i in syllableCodes.indices) {
             val code = syllableCodes[i]
             check(code < syllableIndex.size && (i == 0 || code > syllableCodes[i - 1])) { "bad syllable $code" }
             syllableIndex[code] = i.toShort()
+            syllableNodes[i] = syllableNode(code / LETTERS, code % LETTERS)
         }
 
         if (contextNodes.isNotEmpty()) {
@@ -139,7 +178,7 @@ class GlideModel private constructor(
                 minPairCost[i] = min
             }
             for (i in syllableCodes.indices) {
-                val node = syllableNode(syllableCodes[i] / LETTERS, syllableCodes[i] % LETTERS)
+                val node = syllableNodes[i]
                 if (node >= 0) syllableContext[i] = context(node)
             }
         }
@@ -152,13 +191,26 @@ class GlideModel private constructor(
                 "auxiliary code $i is not made of letters"
             }
         }
+        for (i in 0 until syllableCount) {
+            for (e in auxStart[i] + 1 until auxStart[i + 1]) {
+                check(auxFirst[e - 1] <= auxFirst[e]) { "bad order of auxiliary codes" }
+            }
+        }
 
-        val bestCharCost = if (contextNodes.isNotEmpty()) HashMap<Char, Int>() else null
         val tempChars = CharArray(MAX_HOMOPHONES)
         val tempCosts = FloatArray(MAX_HOMOPHONES)
+        val maxFirstEntries = minOf(auxFirst.size, syllableCount * LETTERS)
+        val tmpFirstCost = FloatArray(maxFirstEntries)
+        val tmpFirstBest = IntArray(maxFirstEntries)
+        val tmpFirstEntryStart = IntArray(maxFirstEntries)
+        val firstW1Buf = DoubleArray(LETTERS)
+        val firstSumRaw1Buf = DoubleArray(LETTERS)
+        val firstBestBuf = IntArray(LETTERS)
+        val firstEntryStartBuf = IntArray(LETTERS)
+        var firstTotal = 0
+
         for (s in 0 until syllableCount) {
-            val code = syllableCodes[s]
-            val node = syllableNode(code / LETTERS, code % LETTERS)
+            val node = syllableNodes[s]
             val primaryChar = if (node >= 0 && isWord(node)) {
                 val t = text(node)
                 if (t.length == 1) t[0] else '\u0000'
@@ -173,15 +225,19 @@ class GlideModel private constructor(
             if (count > 0) {
                 var sumRaw = 0.0
                 var maxNonPrimaryWeight = 0.0
+                var maxNonPrimaryRaw = 0.0
+                val wRaw = DoubleArray(count)
                 val wAdj = DoubleArray(count)
                 for (k in 0 until count) {
                     val e = start + k
                     val w = exp(-auxCost(e).toDouble())
+                    wRaw[k] = w
                     sumRaw += w
                     val adj = w.pow(AUX_FLATTEN_POWER)
                     wAdj[k] = adj
-                    if (auxChar[e] != primaryChar && adj > maxNonPrimaryWeight) {
-                        maxNonPrimaryWeight = adj
+                    if (auxChar[e] != primaryChar) {
+                        if (adj > maxNonPrimaryWeight) maxNonPrimaryWeight = adj
+                        if (w > maxNonPrimaryRaw) maxNonPrimaryRaw = w
                     }
                 }
                 var sumAdj = 0.0
@@ -199,10 +255,76 @@ class GlideModel private constructor(
                 val targetMass = if (sumRaw < 0.9) sumRaw else 1.0
                 for (k in 0 until count) {
                     val e = start + k
+                    val rawCost = auxCost(e)
                     val p = if (sumAdj > 0.0) wAdj[k] / sumAdj * targetMass else 0.0
-                    auxScoreCost[e] = if (p > 0.0) (-ln(p)).toFloat().coerceAtLeast(0f) else auxCost(e)
+                    auxScoreCost[e] = if (p > 0.0) {
+                        (-ln(p)).toFloat().coerceAtLeast(0f) +
+                            maxOf(0f, rawCost - AUX_TWO_RARE_THRESHOLD) * AUX_TWO_RARE_SLOPE
+                    } else {
+                        rawCost
+                    }
+                }
+
+                // Precompute 1-letter aux tables grouped by distinct 1st-aux letter (sorted ascending)
+                val primaryFloor1 = maxNonPrimaryRaw * AUX_FIRST_PRIMARY_MIN_RATIO
+                var mask = 0
+                var distinctCount = 0
+                var sumFirstW1 = 0.0
+                var e = start
+                while (e < end) {
+                    val c = auxFirst[e].toInt()
+                    mask = mask or (1 shl c)
+                    var maxW1 = 0.0
+                    var sumW1 = 0.0
+                    var sumRaw1 = 0.0
+                    var bestE = e
+                    var bestC = auxScoreCost[e]
+                    val runStart = e
+                    while (e < end && auxFirst[e].toInt() == c) {
+                        val rawW = wRaw[e - start]
+                        val wAdj1 = if (count >= 2 && auxChar[e] == primaryChar) {
+                            val floor1 = minOf(rawW, primaryFloor1)
+                            maxOf(rawW * AUX_FIRST_PRIMARY_DAMPEN, floor1)
+                        } else {
+                            rawW
+                        }
+                        if (wAdj1 > maxW1) maxW1 = wAdj1
+                        sumW1 += wAdj1
+                        sumRaw1 += rawW
+                        val sc = auxScoreCost[e]
+                        if (sc < bestC) {
+                            bestC = sc
+                            bestE = e
+                        }
+                        e++
+                    }
+                    val eff = AUX_FIRST_TOP_WEIGHT * maxW1 + (1.0 - AUX_FIRST_TOP_WEIGHT) * sumW1
+                    val w1 = eff.pow(AUX_FIRST_FLATTEN_POWER)
+                    firstW1Buf[distinctCount] = w1
+                    firstSumRaw1Buf[distinctCount] = sumRaw1
+                    firstBestBuf[distinctCount] = bestE
+                    firstEntryStartBuf[distinctCount] = runStart
+                    sumFirstW1 += w1
+                    distinctCount++
+                }
+                auxFirstMask[s] = mask
+                for (k in 0 until distinctCount) {
+                    val p = if (sumFirstW1 > 0.0) firstW1Buf[k] / sumFirstW1 * targetMass else 0.0
+                    val bestE = firstBestBuf[k]
+                    val idx = firstTotal++
+                    tmpFirstBest[idx] = bestE
+                    tmpFirstEntryStart[idx] = firstEntryStartBuf[k]
+                    tmpFirstCost[idx] = if (p > 0.0) {
+                        val sumRaw1 = firstSumRaw1Buf[k]
+                        val rawFirstCost = if (sumRaw1 > 0.0) (-ln(sumRaw1)).toFloat() else auxCost(bestE)
+                        (-ln(p) * AUX_FIRST_COST_SCALE).toFloat().coerceAtLeast(0f) +
+                            maxOf(0f, rawFirstCost - AUX_FIRST_RARE_THRESHOLD) * AUX_FIRST_RARE_SLOPE
+                    } else {
+                        auxScoreCost[bestE]
+                    }
                 }
             }
+            auxFirstOffset[s + 1] = firstTotal
 
             var hSize = 0
             if (primaryChar != '\u0000') {
@@ -241,22 +363,10 @@ class GlideModel private constructor(
                 homophoneChars[s] = tempChars.copyOf(hSize)
                 homophoneCosts[s] = tempCosts.copyOf(hSize)
             }
-
-            if (bestCharCost != null) {
-                val ctx = syllableContext[s]
-                if (ctx >= 0) {
-                    for (e in start until end) {
-                        val ch = auxChar[e]
-                        val c = auxCost[e].toInt() and 0xff
-                        val old = bestCharCost[ch]
-                        if (old == null || c < old) {
-                            bestCharCost[ch] = c
-                            charToSyllableContext[ch] = ctx
-                        }
-                    }
-                }
-            }
         }
+        auxFirstCost = tmpFirstCost.copyOf(firstTotal)
+        auxFirstBest = tmpFirstBest.copyOf(firstTotal)
+        auxFirstEntryStart = tmpFirstEntryStart.copyOf(firstTotal)
     }
 
     /** @return index of the child, or -1 */
@@ -290,17 +400,37 @@ class GlideModel private constructor(
     /** Lowest cost of the words that start with the letters of [node], in nats */
     internal fun prefixCost(node: Int) = (bestCost[node].toInt() and 0xff) * costUnit
 
-    /** Most frequent text of the word that ends in [node] */
-    internal fun text(node: Int): String {
+    /** Lowest cost of the words strictly extending [node] (excluding [node] itself), in nats */
+    internal fun minChildPrefixCost(node: Int) = (minChildCost[node].toInt() and 0xff) * costUnit
+
+    private fun wordIndex(node: Int): Int {
         var word = wordsBefore[node / BLOCK]
         for (i in node / BLOCK * BLOCK until node) {
             if (cost[i] != NO_WORD) word++
         }
+        return word
+    }
+
+    private fun wordStart(word: Int): Int {
         var start = textBefore[word / BLOCK]
         for (i in word / BLOCK * BLOCK until word) {
             start += textLength[i].toInt() and 0xff
         }
-        return String(textPool, start, textLength[word].toInt() and 0xff)
+        return start
+    }
+
+    private fun homStart(index: Int): Int {
+        var start = homTextBefore[index / BLOCK]
+        for (i in index / BLOCK * BLOCK until index) {
+            start += homLen[i].toInt() and 0xff
+        }
+        return start
+    }
+
+    /** Most frequent text of the word that ends in [node] */
+    internal fun text(node: Int): String {
+        val word = wordIndex(node)
+        return String(textPool, wordStart(word), textLength[word].toInt() and 0xff)
     }
 
     /** @return index of a two letter syllable, or -1 */
@@ -321,9 +451,6 @@ class GlideModel private constructor(
     internal fun contextOfText(text: String): Int {
         for (length in minOf(text.length, MAX_CONTEXT_CHARACTERS) downTo 1) {
             contextOfText[text.substring(text.length - length)]?.let { return it }
-        }
-        if (text.isNotEmpty()) {
-            charToSyllableContext[text.last()]?.let { return it }
         }
         return -1
     }
@@ -356,6 +483,271 @@ class GlideModel private constructor(
 
     internal fun auxText(entry: Int) = auxChar[entry]
 
+    /** Bitmask of distinct 1st auxiliary letters available for [syllable] */
+    internal fun auxFirstMask(syllable: Int): Int = auxFirstMask[syllable]
+
+    /** Precomputed reweighted 1-letter auxiliary cost for [letter] under [syllable], or +Infinity if absent */
+    internal fun auxFirstCost(syllable: Int, letter: Int): Float {
+        val mask = auxFirstMask[syllable]
+        if (letter !in 0 until LETTERS || mask ushr letter and 1 == 0) return Float.POSITIVE_INFINITY
+        val idx = auxFirstOffset[syllable] + Integer.bitCount(mask and ((1 shl letter) - 1))
+        return auxFirstCost[idx]
+    }
+
+    /** Best auxiliary entry index (lowest [auxScoreCost]) for 1st aux [letter] under [syllable], or -1 if absent */
+    internal fun auxFirstBest(syllable: Int, letter: Int): Int {
+        val mask = auxFirstMask[syllable]
+        if (letter !in 0 until LETTERS || mask ushr letter and 1 == 0) return -1
+        val idx = auxFirstOffset[syllable] + Integer.bitCount(mask and ((1 shl letter) - 1))
+        return auxFirstBest[idx]
+    }
+
+    /** First auxiliary entry index for 1st aux [first] under [syllable], or -1 if absent */
+    internal fun auxFirstRangeStart(syllable: Int, first: Int): Int {
+        if (syllable !in 0 until syllableCount || first !in 0 until LETTERS) return -1
+        val mask = auxFirstMask[syllable]
+        if (mask ushr first and 1 == 0) return -1
+        return auxFirstEntryStart[auxFirstOffset[syllable] + Integer.bitCount(mask and ((1 shl first) - 1))]
+    }
+
+    /** True if [ch] under [syllable] has an auxiliary code starting with [aux1] (and matching [aux2] if >= 0) */
+    internal fun charMatchesAux(syllable: Int, ch: Char, aux1: Int, aux2: Int = -1): Boolean {
+        if (syllable !in 0 until syllableCount || aux1 !in 0 until LETTERS || aux2 >= LETTERS) return false
+        val mask = auxFirstMask[syllable]
+        if (mask ushr aux1 and 1 == 0) return false
+        val idx = auxFirstOffset[syllable] + Integer.bitCount(mask and ((1 shl aux1) - 1))
+        val end = auxStart[syllable + 1]
+        var e = auxFirstEntryStart[idx]
+        val b1 = aux1.toByte()
+        val b2 = aux2.toByte()
+        while (e < end && auxFirst[e] == b1) {
+            if (auxChar[e] == ch && (aux2 < 0 || auxSecond[e] == b2)) return true
+            e++
+        }
+        return false
+    }
+
+    /**
+     * Checks whether the primary text or any v3 secondary homophone of [node] matches the auxiliary code
+     * ([aux1], optional [aux2]) at character index [sylIdx] with reading [syllable].
+     *
+     * @return `0f` if primary text matches; `>= 0f` minimum delta cost if a v3 secondary homophone matches;
+     * `-1f` if primary did not match and this model has no v3 homophone table; `Float.NaN` if no dictionary
+     * homophone of [node] matches.
+     */
+    internal fun wordAuxMatchCost(node: Int, sylIdx: Int, syllable: Int, aux1: Int, aux2: Int = -1): Float {
+        if (node !in childMask.indices || !isWord(node) || sylIdx < 0) return Float.NaN
+        val word = wordIndex(node)
+        val pStart = wordStart(word)
+        val pLen = textLength[word].toInt() and 0xff
+        if (sylIdx < pLen && charMatchesAux(syllable, textPool[pStart + sylIdx], aux1, aux2)) return 0f
+        if (!hasWordHomophones) return -1f
+        val hit = Arrays.binarySearch(homNode, node)
+        if (hit < 0) return Float.NaN
+        var lo = hit
+        while (lo > 0 && homNode[lo - 1] == node) lo--
+        var hi = hit + 1
+        while (hi < homNode.size && homNode[hi] == node) hi++
+        var hStart = homStart(lo)
+        var minDelta = Float.NaN
+        for (h in lo until hi) {
+            val hLen = homLen[h].toInt() and 0xff
+            if (sylIdx < hLen && charMatchesAux(syllable, homText[hStart + sylIdx], aux1, aux2)) {
+                val delta = (homDelta[h].toInt() and 0xff) * costUnit
+                if (minDelta.isNaN() || delta < minDelta) minDelta = delta
+            }
+            hStart += hLen
+        }
+        return minDelta
+    }
+
+    /**
+     * Returns the best-matching dictionary word text for [node] whose character at [sylIdx] (reading [syllable])
+     * matches auxiliary code ([aux1], optional [aux2]): primary text if it matches, else lowest-delta v3
+     * secondary homophone, or `null` if none matches.
+     */
+    internal fun wordAuxText(node: Int, sylIdx: Int, syllable: Int, aux1: Int, aux2: Int = -1): String? {
+        if (node !in childMask.indices || !isWord(node) || sylIdx < 0) return null
+        val word = wordIndex(node)
+        val pStart = wordStart(word)
+        val pLen = textLength[word].toInt() and 0xff
+        if (sylIdx < pLen && charMatchesAux(syllable, textPool[pStart + sylIdx], aux1, aux2)) {
+            return String(textPool, pStart, pLen)
+        }
+        if (!hasWordHomophones) return null
+        val hit = Arrays.binarySearch(homNode, node)
+        if (hit < 0) return null
+        var lo = hit
+        while (lo > 0 && homNode[lo - 1] == node) lo--
+        var hi = hit + 1
+        while (hi < homNode.size && homNode[hi] == node) hi++
+        var hStart = homStart(lo)
+        var bestStart = -1
+        var bestLen = 0
+        var bestDelta = Int.MAX_VALUE
+        for (h in lo until hi) {
+            val hLen = homLen[h].toInt() and 0xff
+            if (sylIdx < hLen && charMatchesAux(syllable, homText[hStart + sylIdx], aux1, aux2)) {
+                val delta = homDelta[h].toInt() and 0xff
+                if (delta < bestDelta) {
+                    bestDelta = delta
+                    bestStart = hStart
+                    bestLen = hLen
+                }
+            }
+            hStart += hLen
+        }
+        return if (bestStart >= 0) String(homText, bestStart, bestLen) else null
+    }
+
+    /**
+     * Bitmask of 1st auxiliary letters under [syllable] matching the primary text or any v3 secondary homophone
+     * of [node] at character index [sylIdx]. Returns [auxFirstMask] when the model has no v3 homophone table.
+     */
+    internal fun wordAuxFirstMask(node: Int, sylIdx: Int, syllable: Int): Int {
+        if (node !in childMask.indices || !isWord(node) || sylIdx < 0 || syllable !in 0 until syllableCount) return 0
+        if (!hasWordHomophones) return auxFirstMask[syllable]
+        val start = auxStart[syllable]
+        val end = auxStart[syllable + 1]
+        if (start == end) return 0
+        val word = wordIndex(node)
+        val pStart = wordStart(word)
+        val pLen = textLength[word].toInt() and 0xff
+        val hit = Arrays.binarySearch(homNode, node)
+        if (hit < 0) {
+            if (sylIdx >= pLen) return 0
+            val primaryChar = textPool[pStart + sylIdx]
+            var resultMask = 0
+            for (e in start until end) {
+                if (auxChar[e] == primaryChar) {
+                    resultMask = resultMask or (1 shl auxFirst[e].toInt())
+                }
+            }
+            return resultMask
+        }
+        var lo = hit
+        while (lo > 0 && homNode[lo - 1] == node) lo--
+        var hi = hit + 1
+        while (hi < homNode.size && homNode[hi] == node) hi++
+        val chars = CharArray((hi - lo) + 1)
+        var charCount = 0
+        if (sylIdx < pLen) chars[charCount++] = textPool[pStart + sylIdx]
+        var hStart = homStart(lo)
+        for (h in lo until hi) {
+            val hLen = homLen[h].toInt() and 0xff
+            if (sylIdx < hLen) {
+                val ch = homText[hStart + sylIdx]
+                var dup = false
+                for (j in 0 until charCount) {
+                    if (chars[j] == ch) {
+                        dup = true
+                        break
+                    }
+                }
+                if (!dup) chars[charCount++] = ch
+            }
+            hStart += hLen
+        }
+        if (charCount == 0) return 0
+        if (charCount == 1) {
+            val only = chars[0]
+            var resultMask = 0
+            for (e in start until end) {
+                if (auxChar[e] == only) {
+                    resultMask = resultMask or (1 shl auxFirst[e].toInt())
+                }
+            }
+            return resultMask
+        }
+        var resultMask = 0
+        for (e in start until end) {
+            val ch = auxChar[e]
+            for (j in 0 until charCount) {
+                if (ch == chars[j]) {
+                    resultMask = resultMask or (1 shl auxFirst[e].toInt())
+                    break
+                }
+            }
+        }
+        return resultMask
+    }
+
+    /**
+     * Bitmask of 1st auxiliary letters under [syllable] matching at least one proper descendant word of [node]
+     * (excluding [node] itself) at character index [sylIdx]. Returns [auxFirstMask] when the model has no v3
+     * homophone table or when the bounded DFS for [sylIdx] >= 1 exceeds [IN_WORD_DFS_LIMIT].
+     */
+    internal fun inWordAuxFirstMask(node: Int, sylIdx: Int, syllable: Int): Int {
+        if (node !in childMask.indices || sylIdx < 0 || syllable !in 0 until syllableCount) return 0
+        val allMask = auxFirstMask[syllable]
+        if (!hasWordHomophones) return allMask
+        if (allMask == 0) return 0
+        if (sylIdx == 0) {
+            val useCache = node == syllableNodes[syllable]
+            if (useCache) {
+                val cached = syl0InWordAuxMask[syllable]
+                if (cached >= 0) return cached
+            }
+            var mask = 0
+            val rootChildCount = Integer.bitCount(childMask[node])
+            if (rootChildCount > 0) {
+                var stack = IntArray(maxOf(64, rootChildCount))
+                var top = 0
+                val fc = firstChild[node]
+                for (c in fc until fc + rootChildCount) {
+                    stack[top++] = c
+                }
+                while (top > 0) {
+                    val d = stack[--top]
+                    if (isWord(d)) {
+                        mask = mask or wordAuxFirstMask(d, 0, syllable)
+                        if (mask == allMask) break
+                    }
+                    val cc = Integer.bitCount(childMask[d])
+                    if (cc > 0) {
+                        if (top + cc > stack.size) {
+                            stack = stack.copyOf(maxOf(stack.size * 2, top + cc))
+                        }
+                        val dfc = firstChild[d]
+                        for (c in dfc until dfc + cc) {
+                            stack[top++] = c
+                        }
+                    }
+                }
+            }
+            if (useCache) syl0InWordAuxMask[syllable] = mask
+            return mask
+        }
+        val rootChildCount = Integer.bitCount(childMask[node])
+        if (rootChildCount == 0) return 0
+        if (rootChildCount > IN_WORD_DFS_LIMIT) return allMask
+        val stack = IntArray(IN_WORD_DFS_LIMIT)
+        var top = 0
+        val fc = firstChild[node]
+        for (c in fc until fc + rootChildCount) {
+            stack[top++] = c
+        }
+        var visited = 0
+        var mask = 0
+        while (top > 0) {
+            if (++visited > IN_WORD_DFS_LIMIT) return allMask
+            val d = stack[--top]
+            if (isWord(d)) {
+                mask = mask or wordAuxFirstMask(d, sylIdx, syllable)
+                if (mask == allMask) return allMask
+            }
+            val cc = Integer.bitCount(childMask[d])
+            if (cc > 0) {
+                if (top + cc > stack.size || visited + top + cc > IN_WORD_DFS_LIMIT) return allMask
+                val dfc = firstChild[d]
+                for (c in dfc until dfc + cc) {
+                    stack[top++] = c
+                }
+            }
+        }
+        return mask
+    }
+
     /** Top homophone characters for [syllable], starting with the primary character when present */
     internal fun topHomophones(syllable: Int): CharArray = homophoneChars[syllable]
 
@@ -369,15 +761,25 @@ class GlideModel private constructor(
         internal const val NO_LETTER: Byte = -1
 
         private const val MAGIC = 0x31444C47 // "GLD1"
-        private const val VERSION = 2
+        private const val VERSION = 3
         private const val HEADER_SIZE = 64
         private const val NO_WORD: Byte = -1
 
         private const val MAX_CONTEXT_CHARACTERS = 4
 
-        private const val AUX_FLATTEN_POWER = 0.75
-        private const val AUX_PRIMARY_DAMPEN = 0.55
-        private const val AUX_PRIMARY_MIN_RATIO = 0.85
+        private const val AUX_FLATTEN_POWER = 0.88
+        private const val AUX_PRIMARY_DAMPEN = 0.78
+        private const val AUX_PRIMARY_MIN_RATIO = 0.95
+        private const val AUX_TWO_RARE_THRESHOLD = 4.30f
+        private const val AUX_TWO_RARE_SLOPE = 0.75f
+        private const val AUX_FIRST_PRIMARY_DAMPEN = 0.65
+        private const val AUX_FIRST_PRIMARY_MIN_RATIO = 0.90
+        private const val AUX_FIRST_TOP_WEIGHT = 0.75
+        private const val AUX_FIRST_FLATTEN_POWER = 0.85
+        private const val AUX_FIRST_COST_SCALE = 0.92
+        private const val AUX_FIRST_RARE_THRESHOLD = 3.95f
+        private const val AUX_FIRST_RARE_SLOPE = 1.10f
+        private const val IN_WORD_DFS_LIMIT = 32
         private const val MAX_HOMOPHONES = 5
         private const val HOMOPHONE_COST_SCALE = 1.4f
         private const val MAX_HOMOPHONE_DELTA = 3.0f
@@ -391,6 +793,7 @@ class GlideModel private constructor(
         private const val MAX_NODES = 1 shl 22
         private const val MAX_TEXT = 1 shl 24
         private const val MAX_PAIRS = 1 shl 22
+        private const val MAX_WORD_HOMOPHONES = 1 shl 20
 
         /**
          * Reads a model, [input] is not closed.
@@ -403,7 +806,7 @@ class GlideModel private constructor(
                 check(header.limit() == HEADER_SIZE) { "header is truncated" }
                 check(header.getInt() == MAGIC) { "wrong magic number" }
                 val version = header.getInt()
-                // version 1 has zeros where the numbers of word pairs are
+                // version 1 has zeros for pairs; versions 1 and 2 have zeros for word homophones
                 check(version in 1..VERSION) { "version $version is not supported" }
                 val nodes = header.count("nodes", 1..MAX_NODES)
                 val words = header.count("words", 0..nodes)
@@ -415,11 +818,17 @@ class GlideModel private constructor(
                 val contexts = header.count("words before others", 0..words)
                 val nextWords = header.count("words after others", 0..minOf(words, 0xffff))
                 val pairs = header.count("word pairs", 0..MAX_PAIRS)
+                val homophones = header.count("word homophones", 0..MAX_WORD_HOMOPHONES)
+                val homText = header.count("word homophone characters", 0..MAX_TEXT)
+                if (version < 3) {
+                    check(homophones == 0 && homText == 0) { "word homophones require version 3" }
+                }
                 val pairStarts = if (contexts == 0) 0 else contexts + 1
 
                 val size = 5 * nodes + words + 2 * text +
                         2 * syllables + syllables * syllables + 2 * (syllables + 1) + 5 * aux +
-                        7 * contexts + 4 * pairStarts + 4 * nextWords + 3 * pairs
+                        7 * contexts + 4 * pairStarts + 4 * nextWords + 3 * pairs +
+                        6 * homophones + 2 * homText
                 val body = ByteBuffer.wrap(readUpTo(input, size)).order(ByteOrder.LITTLE_ENDIAN)
                 check(body.limit() == size) { "${body.limit()} bytes of data instead of $size" }
                 // arguments are evaluated in the order of the sections in the file
@@ -443,7 +852,11 @@ class GlideModel private constructor(
                     pairStart = body.ints(pairStarts),
                     nextNodes = body.ints(nextWords),
                     pairNext = body.chars(pairs),
-                    pairCost = body.bytes(pairs)
+                    pairCost = body.bytes(pairs),
+                    homNode = body.ints(homophones),
+                    homDelta = body.bytes(homophones),
+                    homLen = body.bytes(homophones),
+                    homText = body.chars(homText)
                 )
             } catch (e: IllegalStateException) {
                 throw IOException("Not a valid glide typing model: ${e.message}", e)

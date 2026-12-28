@@ -456,11 +456,13 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         if (!enabled) return false
         // BackSpace key sends this one before the actual BackSpace
         if (action is KeyAction.DeleteSelectionAction && action.totalCnt == 0) return false
+        // Shift / CapsLock only changes keyboard state, not the composition or editor
+        if (action is KeyAction.CapsAction) return false
         val undo = undoable == actionCount
         invalidateResults()
         // whatever is committed because of this key will be appended later
         val isCommitKey = action is KeyAction.SymAction && action.sym.sym in COMMIT_KEYS
-        if (!isCommitKey && (action !is KeyAction.FcitxKeyAction || !action.act.isLetter())) {
+        if (!isCommitKey && (action !is KeyAction.FcitxKeyAction || !action.act.isCompositionLetter())) {
             committedText = ""
         }
         if (!isGlideAvailable()) return false
@@ -477,7 +479,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
                 return true
             }
             is KeyAction.FcitxKeyAction -> {
-                if (!action.act.isLetter()) return false
+                if (!action.act.isCompositionLetter()) return false
                 val letter = action.act[0]
                 service.postFcitxJob {
                     val before = signature()
@@ -493,7 +495,8 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         }
     }
 
-    private fun String.isLetter() = length == 1 && this[0] in 'a'..'z'
+    private fun String.isCompositionLetter() =
+        length == 1 && (this[0] in 'a'..'z' || this[0] in 'A'..'Z')
 
     private suspend fun FcitxAPI.undoGlide(): Boolean {
         observer.discard()

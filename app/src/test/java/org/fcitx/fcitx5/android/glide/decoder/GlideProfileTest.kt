@@ -263,4 +263,37 @@ class GlideProfileTest {
         Assert.assertEquals(100, profile.count)
         Assert.assertEquals(0f, profile.auxCost, 0f)
     }
+
+    @Test
+    fun auxCostBoundsPreservePositivity() {
+        val heavyAux = GlideProfile()
+        repeat(100) { heavyAux.observe(draw("nip", 0f, Random(1)), TestFinger.layout, "niP", true, 1f) }
+        Assert.assertTrue("auxCost=${heavyAux.auxCost}", heavyAux.auxCost >= -1.601f)
+        Assert.assertTrue("auxCost=${heavyAux.auxCost}", heavyAux.auxCost < -1.2f)
+
+        val neverAux = GlideProfile()
+        repeat(200) { neverAux.observe(draw("ni", 0f, Random(1)), TestFinger.layout, "ni", false, 1f) }
+        Assert.assertTrue("auxCost=${neverAux.auxCost}", neverAux.auxCost <= 1.101f)
+        Assert.assertTrue("auxCost=${neverAux.auxCost}", neverAux.auxCost > 0.8f)
+    }
+
+    @Test
+    fun thumbObserveUsesThumbMatcherAndBoundsLnScale() {
+        val random = Random(11)
+        val profile = GlideProfile()
+        repeat(120) {
+            val keys = words[it % words.size]
+            val path = TestFinger.draw(keys, 0.28f, random)
+            profile.observe(path, layout, keys, true, 1f, TestFinger.rightThumb)
+        }
+        Assert.assertTrue("count=${profile.count}", profile.count > 50)
+        Assert.assertTrue("lnScale=${profile.lnScale}", profile.lnScale <= 0.2201f)
+        Assert.assertTrue("lnScale=${profile.lnScale}", profile.lnScale >= -0.2201f)
+
+        // Verify explicit MAX_LN_SCALE clamp at both extremes
+        val highVariance = GlideProfile.decode("1,50," + List(58) { "0,0" }.joinToString(",") + ",4000,50000")
+        Assert.assertEquals(0.22f, highVariance.lnScale, 1e-4f)
+        val lowVariance = GlideProfile.decode("1,50," + List(58) { "0,0" }.joinToString(",") + ",250,50000")
+        Assert.assertEquals(-0.22f, lowVariance.lnScale, 1e-4f)
+    }
 }
