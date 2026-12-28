@@ -18,6 +18,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class GlideModelTest {
     private val data = TestLexicon()
@@ -279,19 +280,20 @@ class GlideModelTest {
         Assert.assertEquals(-1, model.auxFirstBest(uiSyl, 'z' - 'a'))
         Assert.assertEquals(Float.POSITIVE_INFINITY, model.auxFirstCost(uiSyl, 'z' - 'a'), 0f)
 
-        // Ordering preserved and matches exact top-weighted unflattened formula
-        val wShiRaw = exp(-model.auxCost(oEntries.single { model.auxText(it) == '是' }).toDouble())
-        val wTimeRaw = exp(-model.auxCost(oEntries.single { model.auxText(it) == '时' }).toDouble())
-        val wMatterRaw = exp(-model.auxCost(gEntries.single()).toDouble())
-        val wSolidRaw = exp(-model.auxCost(bEntries.single()).toDouble())
-        val sumRaw = wShiRaw + wTimeRaw + wMatterRaw + wSolidRaw
-        val wShiAdj1 = maxOf(wShiRaw * 0.65, minOf(wShiRaw, wTimeRaw * 0.90))
-        val effO = 0.75 * maxOf(wShiAdj1, wTimeRaw) + 0.25 * (wShiAdj1 + wTimeRaw)
-        val effG = wMatterRaw
-        val effB = wSolidRaw
-        val wO = effO.pow(0.85)
-        val wG = effG.pow(0.85)
-        val wB = effB.pow(0.85)
+        // Ordering preserved and matches exact tail-hinged L2 aggregation formula
+        val cShi = model.auxCost(oEntries.single { model.auxText(it) == '是' })
+        val cTime = model.auxCost(oEntries.single { model.auxText(it) == '时' })
+        val cMatter = model.auxCost(gEntries.single())
+        val cSolid = model.auxCost(bEntries.single())
+        val sumRaw = exp(-cShi.toDouble()) + exp(-cTime.toDouble()) + exp(-cMatter.toDouble()) + exp(-cSolid.toDouble())
+        val hwShi = exp(-0.88 * cShi.toDouble())
+        val hwTime = exp(-0.88 * cTime.toDouble())
+        val hwMatter = exp(-0.88 * cMatter.toDouble())
+        val hwSolid = exp(-0.88 * cSolid.toDouble())
+        val wShiAdj1 = maxOf(hwShi * 0.65, minOf(hwShi, hwTime * 0.90))
+        val wO = 0.82 * maxOf(wShiAdj1, hwTime) + 0.18 * sqrt(wShiAdj1 * wShiAdj1 + hwTime * hwTime)
+        val wG = hwMatter
+        val wB = hwSolid
         val sumW = wO + wG + wB
         val targetMass = if (sumRaw < 0.9) sumRaw else 1.0
         Assert.assertEquals((-ln(wO / sumW * targetMass) * 0.92).toFloat(), model.auxFirstCost(uiSyl, 'o' - 'a'), 1e-4f)
@@ -499,28 +501,33 @@ class GlideModelTest {
         val deCommon = deByChar.getValue('得')
         val deRare = deByChar.getValue('悳')
 
-        val wDePriRaw = exp(-model.auxCost(dePrimary).toDouble())
-        val wDeComRaw = exp(-model.auxCost(deCommon).toDouble())
-        val wDeRareRaw = exp(-model.auxCost(deRare).toDouble())
+        val cDePri = model.auxCost(dePrimary)
+        val cDeCom = model.auxCost(deCommon)
+        val cDeRare = model.auxCost(deRare)
+        val wDePriRaw = exp(-cDePri.toDouble())
+        val wDeComRaw = exp(-cDeCom.toDouble())
+        val wDeRareRaw = exp(-cDeRare.toDouble())
         val deSumRaw = wDePriRaw + wDeComRaw + wDeRareRaw
         val deTargetMass = if (deSumRaw < 0.9) deSumRaw else 1.0
 
-        val wDePriAdj = maxOf(wDePriRaw.pow(0.88) * 0.78, minOf(wDePriRaw.pow(0.88), wDeComRaw.pow(0.88) * 0.95))
-        val wDeComAdj = wDeComRaw.pow(0.88)
-        val wDeRareAdj = wDeRareRaw.pow(0.88)
+        val hwDePri = exp(-0.88 * cDePri.toDouble())
+        val hwDeCom = exp(-0.88 * cDeCom.toDouble())
+        val hwDeRare = exp(-(0.88 * 3.75 + 1.30 * (cDeRare - 3.75f).toDouble()))
+        val wDePriAdj = maxOf(hwDePri * 0.78, minOf(hwDePri, hwDeCom * 0.95))
+        val wDeComAdj = hwDeCom
+        val wDeRareAdj = hwDeRare
         val deSumAdj = wDePriAdj + wDeComAdj + wDeRareAdj
         val expectedRareBase2 = (-ln(wDeRareAdj / deSumAdj * deTargetMass)).toFloat()
-        val expectedRareFloor2 = (model.auxCost(deRare) - 4.30f) * 0.75f
+        val expectedRareFloor2 = (cDeRare - 4.30f) * 0.75f
         Assert.assertEquals(expectedRareBase2 + expectedRareFloor2, model.auxScoreCost(deRare), 1e-4f)
         Assert.assertTrue(model.auxScoreCost(deRare) > expectedRareBase2 + 1.5f)
 
-        val wDePriAdj1 = maxOf(wDePriRaw * 0.65, minOf(wDePriRaw, wDeComRaw * 0.90))
-        val w1Pri = wDePriAdj1.pow(0.85)
-        val w1Com = wDeComRaw.pow(0.85)
-        val w1Rare = wDeRareRaw.pow(0.85)
+        val w1Pri = maxOf(hwDePri * 0.65, minOf(hwDePri, hwDeCom * 0.90))
+        val w1Com = hwDeCom
+        val w1Rare = hwDeRare
         val sumW1 = w1Pri + w1Com + w1Rare
         val expectedRareBase1 = (-ln(w1Rare / sumW1 * deTargetMass) * 0.92).toFloat()
-        val expectedRareFloor1 = ((-ln(wDeRareRaw)).toFloat() - 3.95f) * 1.10f
+        val expectedRareFloor1 = (cDeRare - 3.95f) * 1.10f
         Assert.assertEquals(
             expectedRareBase1 + expectedRareFloor1,
             model.auxFirstCost(deSyl, 'z' - 'a'),
@@ -528,7 +535,7 @@ class GlideModelTest {
         )
         Assert.assertTrue(model.auxFirstCost(deSyl, 'z' - 'a') > expectedRareBase1 + 2.0f)
 
-        // Top-weighted 1-aux mass prevents 5 junk chars (whose raw sum exceeds the single common char) from inverting
+        // L2-dominant 1-aux mass prevents 5 junk chars (whose raw sum exceeds the single common char) from inverting
         val liSyl = model.syllable('l' - 'a', 'i' - 'a')
         val liRange = model.auxStart[liSyl] until model.auxStart[liSyl + 1]
         val liA = liRange.single { model.auxFirst[it].toInt() == 'a' - 'a' }
@@ -704,6 +711,176 @@ class GlideModelTest {
         Assert.assertEquals(1 shl ('b' - 'a'), v3.inWordAuxFirstMask(ccddNode, 1, ddSyl))
         // Exceeding DFS limit: conservatively falls back to full auxFirstMask
         Assert.assertEquals(v3.auxFirstMask(bbSyl), v3.inWordAuxFirstMask(aabbNode, 1, bbSyl))
+    }
+
+    @Test
+    fun tailHingedL2FirstAuxPreventsSixRareCharBucketInversion() {
+        // Under binary contract u_e = exp(-2 * auxCost) ~ W_e:
+        // 1) Rare-tail regime (yc): 1 stronger char at 3.68f vs 6 rare chars each at 4.56f
+        //    (6 * exp(-2 * 4.56) >= exp(-2 * 3.68) and -ln(sum exp(-4.56)) = 2.77 < 3.95 rare threshold)
+        // 2) Below-hinge regime (qu): 1 stronger char at 2.00f vs 6 weaker chars each at 2.88f
+        //    (6 * exp(-2 * 2.88) >= exp(-2 * 2.00))
+        val model = TestLexicon()
+            .word("yc", "要", 4.0f)
+            .word("qu", "去", 4.0f)
+            .aux("yc", "xn", '要', 1.04f)
+            .aux("yc", "cu", '药', 3.68f)
+            .aux("yc", "va", '鹞', 4.56f)
+            .aux("yc", "vb", '舀', 4.56f)
+            .aux("yc", "vc", '飖', 4.56f)
+            .aux("yc", "vd", '幺', 4.56f)
+            .aux("yc", "ve", '繇', 4.56f)
+            .aux("yc", "vf", '筄', 4.56f)
+            .aux("qu", "ts", '去', 0.96f)
+            .aux("qu", "ey", '取', 2.00f)
+            .aux("qu", "ua", '躯', 2.88f)
+            .aux("qu", "ub", '屈', 2.88f)
+            .aux("qu", "uc", '趋', 2.88f)
+            .aux("qu", "ud", '渠', 2.88f)
+            .aux("qu", "ue", '磲', 2.88f)
+            .aux("qu", "uf", '嶇', 2.88f)
+            .build()
+
+        val ycSyl = model.syllable('y' - 'a', 'c' - 'a')
+        val ycRange = model.auxStart[ycSyl] until model.auxStart[ycSyl + 1]
+        val ycSingle = ycRange.single { model.auxFirst[it].toInt() == 'c' - 'a' }
+        val ycBucket6 = ycRange.filter { model.auxFirst[it].toInt() == 'v' - 'a' }
+        Assert.assertEquals(6, ycBucket6.size)
+        val uSingleYc = exp(-2.0 * model.auxCost(ycSingle))
+        val uBucket6Yc = ycBucket6.sumOf { exp(-2.0 * model.auxCost(it)) }
+        Assert.assertTrue(uBucket6Yc >= uSingleYc * 0.99)
+        // Single stronger char decisively beats 6-rare-char collision bucket (with bestRaw1 = min(c_eff) > 3.95f)
+        Assert.assertTrue(model.auxFirstCost(ycSyl, 'c' - 'a') + 1.0f < model.auxFirstCost(ycSyl, 'v' - 'a'))
+
+        val quSyl = model.syllable('q' - 'a', 'u' - 'a')
+        val quRange = model.auxStart[quSyl] until model.auxStart[quSyl + 1]
+        val quSingle = quRange.single { model.auxFirst[it].toInt() == 'e' - 'a' }
+        val quBucket6 = quRange.filter { model.auxFirst[it].toInt() == 'u' - 'a' }
+        Assert.assertEquals(6, quBucket6.size)
+        val uSingleQu = exp(-2.0 * model.auxCost(quSingle))
+        val uBucket6Qu = quBucket6.sumOf { exp(-2.0 * model.auxCost(it)) }
+        Assert.assertTrue(uBucket6Qu >= uSingleQu * 0.99)
+        Assert.assertTrue(model.auxFirstCost(quSyl, 'e' - 'a') < model.auxFirstCost(quSyl, 'u' - 'a'))
+    }
+
+    @Test
+    fun auxEntryContextAndIsPrimaryAuxEntryResolveOneCharContexts() {
+        val model = TestLexicon()
+            .word("ta", "他", 4.0f)
+            .word("nv", "她", 4.8f)
+            .word("mf", "们", 5.2f)
+            .word("uu", "书", 5.6f)
+            .aux("ta", "ry", '他', 0.80f)
+            .aux("ta", "ny", '她', 1.12f)
+            .aux("ta", "nn", '塌', 2.40f)
+            .aux("ta", "bb", '它', 1.44f)
+            .pair("ta", "mf", -1.6f)
+            .pair("nv", "mf", -1.2f)
+            .build()
+
+        val taSyl = model.syllable('t' - 'a', 'a' - 'a')
+        val uuSyl = model.syllable('u' - 'a', 'u' - 'a')
+        val taCtx = model.context(model.find("ta"))
+        val sheCtx = model.context(model.find("nv"))
+        Assert.assertTrue(taCtx >= 0 && sheCtx >= 0 && taCtx != sheCtx)
+
+        // Primary aux entry ('他' under "ta")
+        Assert.assertTrue(model.isPrimaryAuxEntry(taSyl, 'r' - 'a'))
+        Assert.assertTrue(model.isPrimaryAuxEntry(taSyl, 'r' - 'a', 'y' - 'a'))
+        Assert.assertFalse(model.isPrimaryAuxEntry(taSyl, 'r' - 'a', 'z' - 'a'))
+        Assert.assertEquals(taCtx, model.auxEntryContext(taSyl, 'r' - 'a'))
+        Assert.assertEquals(taCtx, model.auxEntryContext(taSyl, 'r' - 'a', 'y' - 'a'))
+
+        // Non-primary aux entry whose character ('她') has a 1-char context node in the trie;
+        // 1-aux 'n' picks '她' (1.12f) over '塌' (2.40f)
+        Assert.assertFalse(model.isPrimaryAuxEntry(taSyl, 'n' - 'a'))
+        Assert.assertFalse(model.isPrimaryAuxEntry(taSyl, 'n' - 'a', 'y' - 'a'))
+        Assert.assertEquals(sheCtx, model.auxEntryContext(taSyl, 'n' - 'a'))
+        Assert.assertEquals(sheCtx, model.auxEntryContext(taSyl, 'n' - 'a', 'y' - 'a'))
+        // Explicit 2-aux 'nn' selects '塌', which has no 1-char context node -> -1
+        Assert.assertEquals(-1, model.auxEntryContext(taSyl, 'n' - 'a', 'n' - 'a'))
+
+        // Non-primary aux entry ('它') without a 1-char context node -> -1
+        Assert.assertFalse(model.isPrimaryAuxEntry(taSyl, 'b' - 'a'))
+        Assert.assertEquals(-1, model.auxEntryContext(taSyl, 'b' - 'a'))
+        Assert.assertEquals(-1, model.auxEntryContext(taSyl, 'b' - 'a', 'b' - 'a'))
+
+        // Absent aux codes and out-of-range arguments
+        Assert.assertFalse(model.isPrimaryAuxEntry(taSyl, 'z' - 'a'))
+        Assert.assertFalse(model.isPrimaryAuxEntry(uuSyl, 'a' - 'a'))
+        Assert.assertFalse(model.isPrimaryAuxEntry(-1, 'r' - 'a'))
+        Assert.assertEquals(-1, model.auxEntryContext(taSyl, 'z' - 'a'))
+        Assert.assertEquals(-1, model.auxEntryContext(uuSyl, 'a' - 'a'))
+        Assert.assertEquals(-1, model.auxEntryContext(-1, 'r' - 'a'))
+        Assert.assertEquals(-1, model.auxEntryContext(taSyl, -1))
+        Assert.assertEquals(-1, model.auxEntryContext(taSyl, 26))
+        Assert.assertEquals(-1, model.auxEntryContext(taSyl, 'r' - 'a', 26))
+    }
+
+    @Test
+    fun findCompoundCostResolvesTrieAndV3Homophones() {
+        val v2Bytes = TestLexicon()
+            .word("ta", "他", 4.40f)
+            .word("mf", "们", 5.20f)
+            .word("tamf", "他们", 5.92f)
+            .word("na", "那", 4.56f)
+            .word("ge", "个", 4.24f)
+            .word("nage", "那个", 6.96f)
+            .word("li", "里", 4.80f)
+            .word("ji", "及", 5.04f)
+            .word("liji", "立即", 8.16f)
+            .word("xt", "学", 5.12f)
+            .word("xi", "习", 5.60f)
+            .word("xtxi", "学习", 7.36f)
+            .word("buvi", "不知", 7.60f)
+            .word("buvidc", "不知道", 6.80f)
+            .word("vidc", "知道", 6.40f)
+            .aux("ta", "ry", '他', 0.64f)
+            .aux("ta", "ny", '她', 1.12f)
+            .aux("ta", "bb", '它', 1.28f)
+            .aux("mf", "rm", '们', 0.40f)
+            .aux("na", "er", '那', 0.56f)
+            .aux("na", "ke", '哪', 1.04f)
+            .aux("ge", "rl", '个', 0.40f)
+            .aux("li", "ub", '立', 1.36f)
+            .aux("ji", "ge", '即', 1.20f)
+            .aux("xt", "xz", '学', 0.64f)
+            .aux("xi", "vd", '习', 0.72f)
+            .aux("bu", "gi", '不', 0.40f)
+            .aux("vi", "uk", '知', 0.72f)
+            .aux("dc", "zz", '道', 0.64f)
+            .toBytes()
+        val v2 = GlideModel.load(v2Bytes.inputStream())
+        val tamfNode = v2.find("tamf")
+        val nageNode = v2.find("nage")
+        val v3Bytes = appendV3Homophones(
+            v2Bytes,
+            listOf(
+                Triple(tamfNode, 1.92f, "它们"),
+                Triple(tamfNode, 2.72f, "她们"),
+                Triple(nageNode, 1.28f, "哪个")
+            )
+        )
+        val model = GlideModel.load(v3Bytes.inputStream())
+
+        // v3 homophone compounds: "她" + "们" -> "她们", "哪" + "个" -> "哪个"
+        Assert.assertEquals(5.92f + 2.72f, model.findCompoundCost("她", "们"), TestLexicon.COST_UNIT)
+        Assert.assertEquals(5.92f + 2.72f, model.findCompoundCost("找她", "们"), TestLexicon.COST_UNIT)
+        Assert.assertEquals(6.96f + 1.28f, model.findCompoundCost("哪", "个"), TestLexicon.COST_UNIT)
+
+        // Primary trie compounds: "立" + "即" -> "立即", "学" + "习" -> "学习"
+        Assert.assertEquals(8.16f, model.findCompoundCost("立", "即"), TestLexicon.COST_UNIT)
+        Assert.assertEquals(7.36f, model.findCompoundCost("学", "习"), TestLexicon.COST_UNIT)
+
+        // Multi-suffix minimum: "不知" + "道" checks both "不知道" (6.80f) and "知道" (6.40f), picking 6.40f
+        Assert.assertEquals(6.40f, model.findCompoundCost("不知", "道"), TestLexicon.COST_UNIT)
+
+        // Non-existent pairs and invalid lengths return Float.NaN
+        Assert.assertTrue(model.findCompoundCost("立", "们").isNaN())
+        Assert.assertTrue(model.findCompoundCost("她", "习").isNaN())
+        Assert.assertTrue(model.findCompoundCost("", "们").isNaN())
+        Assert.assertTrue(model.findCompoundCost("她", "").isNaN())
+        Assert.assertTrue(model.findCompoundCost("她", "们们们们").isNaN())
     }
 
     private fun decodeAll(model: GlideModel) {

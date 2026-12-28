@@ -25,8 +25,12 @@ from glide_model import COST_CLAMPED, COST_NONE, HEADER, MAGIC, VERSION
 FILES = ['jichu', 'duoyin', 'diming', 'mingren', 'yiren', 'cuoyin']
 FILE_FACTOR = {'diming': 0.3, 'mingren': 0.3, 'yiren': 0.2}
 MAX_PER_NODE = {2: 4, 3: 2, 4: 2}
+HIGH_WEIGHT_2CHAR_CAP = 8
 DEFAULT_MAX_HOMOPHONES = 30000
+DEFAULT_MIN_WEIGHT = 150.0
 DEFAULT_MIN_RATIO = 0.01
+HIGH_WEIGHT_THRESHOLD = 1500.0
+HIGH_WEIGHT_MIN_RATIO = 0.0015
 
 INITIALS = {'zh': 'v', 'ch': 'i', 'sh': 'u'}
 FINALS = {
@@ -186,7 +190,7 @@ def read_wanxiang_multisyllable(wanxiang_path, valid_keys):
 
 
 def select_homophones(words_by_keys, dict_words, unit, max_homophones=DEFAULT_MAX_HOMOPHONES,
-                      min_ratio=DEFAULT_MIN_RATIO):
+                      min_ratio=DEFAULT_MIN_RATIO, min_weight=DEFAULT_MIN_WEIGHT):
     """Selects top secondary homophones for ambiguous 2..4 char trie words.
 
     Returns list of (node_index, q_delta, text, units_bytes) sorted by node_index ascending,
@@ -203,22 +207,30 @@ def select_homophones(words_by_keys, dict_words, unit, max_homophones=DEFAULT_MA
         if total_w <= 0.0:
             continue
         ref_w = primary_w if primary_w > 0.0 else max(weights.values())
-        secondary = [(w, txt) for txt, w in weights.items() if txt != primary and len(txt) == nchars]
+        secondary = [
+            (w, txt) for txt, w in weights.items()
+            if txt != primary and len(txt) == nchars and w >= min_weight
+        ]
         if not secondary:
             continue
         secondary.sort(key=lambda item: (-item[0], item[1]))
-        cap = MAX_PER_NODE[nchars]
+        base_cap = MAX_PER_NODE[nchars]
         kept = 0
         for w, txt in secondary:
-            ratio = w / ref_w
-            if ratio < min_ratio:
+            is_high = w >= HIGH_WEIGHT_THRESHOLD
+            cap = HIGH_WEIGHT_2CHAR_CAP if (nchars == 2 and is_high) else base_cap
+            if kept >= cap:
                 break
+            req_ratio = min(min_ratio, HIGH_WEIGHT_MIN_RATIO) if is_high else min_ratio
+            ratio = w / ref_w
+            if ratio < req_ratio:
+                if not is_high:
+                    break
+                continue
             eff_p = math.exp(-wcost) * (w / total_w)
             delta = max(0.0, -math.log(ratio))
             candidates.append((eff_p, node_i, delta, w, txt))
             kept += 1
-            if kept >= cap:
-                break
 
     candidates.sort(key=lambda item: (-item[0], item[1], item[4]))
     selected = candidates[:max_homophones]
@@ -232,7 +244,7 @@ def select_homophones(words_by_keys, dict_words, unit, max_homophones=DEFAULT_MA
 
 
 def augment(model_path, wanxiang_path, output_path=None, max_homophones=DEFAULT_MAX_HOMOPHONES,
-            min_ratio=DEFAULT_MIN_RATIO):
+            min_ratio=DEFAULT_MIN_RATIO, min_weight=DEFAULT_MIN_WEIGHT):
     """Augments model_path (v2 or v3) to v3 and writes atomically to output_path (default: model_path)."""
     out_path = output_path or model_path
     with open(model_path, 'rb') as f:
@@ -241,7 +253,10 @@ def augment(model_path, wanxiang_path, output_path=None, max_homophones=DEFAULT_
     (n, w, t, s, a, unit, contexts, following, pairs), v2_body, words_by_keys = parse_v2_base(data)
     valid_keys = {k for k, (_, _, txt) in words_by_keys.items() if 2 <= len(txt) <= 4}
     dict_words = read_wanxiang_multisyllable(wanxiang_path, valid_keys)
-    entries = select_homophones(words_by_keys, dict_words, unit, max_homophones=max_homophones, min_ratio=min_ratio)
+    entries = select_homophones(
+        words_by_keys, dict_words, unit,
+        max_homophones=max_homophones, min_ratio=min_ratio, min_weight=min_weight,
+    )
 
     hom_text_bytes = b''.join(e[3] for e in entries)
     header = struct.pack(
@@ -279,8 +294,10 @@ def main():
                         help=f'maximum secondary homophone entries (default: {DEFAULT_MAX_HOMOPHONES})')
     parser.add_argument('--min-ratio', type=float, default=DEFAULT_MIN_RATIO,
                         help=f'minimum secondary/primary weight ratio (default: {DEFAULT_MIN_RATIO})')
+    parser.add_argument('--min-weight', type=float, default=DEFAULT_MIN_WEIGHT,
+                        help=f'minimum Wanxiang dictionary weight (default: {DEFAULT_MIN_WEIGHT})')
     args = parser.parse_args()
-    augment(args.model, args.wanxiang, args.output, args.max_homophones, args.min_ratio)
+    augment(args.model, args.wanxiang, args.output, args.max_homophones, args.min_ratio, args.min_weight)
 
 
 if __name__ == '__main__':

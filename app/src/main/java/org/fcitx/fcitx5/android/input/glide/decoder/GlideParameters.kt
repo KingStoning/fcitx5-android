@@ -71,12 +71,12 @@ internal class GlideParameters {
     @JvmField var syllableWeight = 0.3f
 
     /** Auxiliary letters after a word with one syllable, after a longer one, and inside a multi-syllable word */
-    @JvmField var auxAfterSyllableCost = 2.55f
-    @JvmField var auxAfterWordCost = 3.10f
+    @JvmField var auxAfterSyllableCost = 2.285f
+    @JvmField var auxAfterWordCost = 3.314f
     @JvmField var auxInWordCost = 2.55f
 
     /** Final cost for v3-verified in-word aux after refunding standalone auxFirstCost/auxScoreCost */
-    @JvmField var auxInWordVerifiedCost = 2.90f
+    @JvmField var auxInWordVerifiedCost = 3.2961f
 
     /** Extra cost for 2-letter vs 1-letter verified in-word aux to prevent stray adjacent keys hijacking 1-letter inline aux */
     @JvmField var auxInWordTwoExtraCost = 0.45f
@@ -84,11 +84,22 @@ internal class GlideParameters {
     /** The same when there is another word before or after it: who chooses characters that way glides single words */
     @JvmField var auxInPhraseCost = 1.15f
 
+    /** Surcharge when word-final aux is immediately followed by another word in the same trace */
+    @JvmField var auxBeforeNextWordCost = 2.3565f
+
+    /** Extra surcharge when a 1-syllable 1-aux word immediately precedes another word in the same trace */
+    @JvmField var auxOneBeforeNextWordExtra = 1.1538f
+
     /** Surcharge when an inline-aux word appears inside a multi-word sentence */
     @JvmField var auxInWordPhraseCost = 0.30f
 
+    /** Bigram bridge bonus weight, cap, and explicit-aux relief across multi-word boundaries */
+    @JvmField var compoundBridgeWeight = 0.5363f
+    @JvmField var compoundBridgeCap = 1.4631f
+    @JvmField var compoundAuxRelief = 1.4416f
+
     /** Only the first auxiliary letter, or both */
-    @JvmField var auxOneLetterCost = 0.05f
+    @JvmField var auxOneLetterCost = 0.1271f
     @JvmField var auxTwoLettersCost = 0.00f
 
     /** Discounts for 2-letter auxiliary codes that cannot form a valid syllable or collide with a word */
@@ -106,7 +117,7 @@ internal class GlideParameters {
      * it counts at all or completely. Real people rest without such an intention, too: longer than the first time at
      * 3 to 12 % of the keys in the middle of a trace, longer than the second one at about 1 %.
      */
-    @JvmField var auxRestWeight = 4.5f
+    @JvmField var auxRestWeight = 3.7292f
     @JvmField var searchAuxRestWeight = 3.0f
     @JvmField var auxRestTime = 195f
     @JvmField var auxLongRestTime = 315f
@@ -114,13 +125,14 @@ internal class GlideParameters {
     @JvmField var auxRepeatedEndLongRestTime = 435f
     @JvmField var auxEchoEndRestTime = 110f
     @JvmField var auxEchoEndLongRestTime = 225f
-    @JvmField var auxEchoEndRestWeight = 4.35f
+    @JvmField var auxEchoEndRestWeight = 3.6049f
 
     /** Extra credit for echo 1-aux end key with clear circle/out-and-back return */
     @JvmField var auxEchoEndMoveBonus = 2.10f
 
-    /** End-dwell credit for double-letter 2-aux like dcZZ/hcKK */
+    /** End-dwell and move/circle credits for double-letter 2-aux like dcZZ/hcKK */
     @JvmField var doubleAuxEndRestWeight = 1.85f
+    @JvmField var doubleAuxEndMoveBonus = 1.85f
 
     /** Firewall penalty for interior collinear pass-through aux followed by non-aux without pre-aux pause */
     @JvmField var auxCollinearPassCost = 2.60f
@@ -150,11 +162,15 @@ internal class GlideParameters {
     @JvmField var matchEndStretch = 0.957f
     @JvmField var matchTurnStretch = 2.28f
 
-    /** How far the finger goes beyond a key before it turns back */
+    /** How far the finger goes beyond a key before it turns back, and how much it cuts inside an oblique corner */
     @JvmField var turnOvershoot = 0.052f
+    @JvmField var cornerCut = 0.095f
 
     /** People touch a bit beside the center of the keys: variation of this offset from trace to trace */
     @JvmField var offsetSigma = 0.136f
+
+    /** Prior standard deviation of residual thumb pull deltaPull in one-handed thumb marginalization */
+    @JvmField var pullPriorSigma = 0.20f
 
     /** The scale of all errors of a trace is between these two, for a trace at average speed */
     @JvmField var carefulScale = 0.662f
@@ -205,8 +221,9 @@ internal class GlideParameters {
     @JvmField var endRoundOdds = 3.2f
     @JvmField var onlyEndRoundOdds = 3.9f
 
-    /** What more than one round is worth if a key is hit three times */
+    /** What more than one round or a clearly longer dwell is worth if a key is hit three times */
     @JvmField var secondRoundEvidence = 2.5f
+    @JvmField var secondDwellEvidence = 2.45f
 
     /**
      * Cost of leaving a repeated key and coming back, in a circle or just out and back, and how close (standard
@@ -219,8 +236,9 @@ internal class GlideParameters {
     /** The same if the finger never went farther than that from the only key of the trace */
     @JvmField var onlyKeyMoveCost = 0.5f
 
-    /** What it costs if the finger did not turn back sharply on its way, and how much the time says, up to a limit */
+    /** What it costs if the finger did not turn back sharply on its way, credit for sharp return, and dwell weight */
     @JvmField var noReturnCost = 0.7f
+    @JvmField var returnTurnWeight = 1.15f
     @JvmField var excursionDwellWeight = 1.2f
     @JvmField var maxExcursionDwell = 1.2f
 
@@ -229,27 +247,27 @@ internal class GlideParameters {
 
     /** Time at a key that is not repeated (ln, relative to the pace of the trace): where the finger turns back,
      *  and how much it differs at the start, at the end and on a straight line */
-    @JvmField var normalDwell = 0.92f
-    @JvmField var normalDwellStart = -0.85f
+    @JvmField var normalDwell = 0.80f
+    @JvmField var normalDwellStart = -0.75f
     @JvmField var normalDwellEnd = -0.25f
     @JvmField var normalDwellStraight = -0.22f
 
     /** Weight of the language costs against those of the trace */
-    @JvmField var matchLanguageWeight = 0.8f
+    @JvmField var matchLanguageWeight = 0.7822f
 
     /** Divides costs before they are turned into probabilities */
-    @JvmField var temperature = 0.97f
+    @JvmField var temperature = 0.7804f
 
     /**
      * `-ln (P(word | text before it) / P(word))` as a function of the weight in the grammar model, normalized by
      * matched n-gram length (2, 3, 4, 5+ chars), slope, and the cost of a combination that is not in the grammar model
      */
-    @JvmField var grammarNeutral2 = 10.6f
-    @JvmField var grammarNeutral3 = 14.0f
-    @JvmField var grammarNeutral4 = 16.6f
-    @JvmField var grammarNeutral5 = 19.8f
-    @JvmField var grammarSlope = 0.28f
-    @JvmField var grammarMissingCost = 1.05f
+    @JvmField var grammarNeutral2 = 12.0938f
+    @JvmField var grammarNeutral3 = 15.1493f
+    @JvmField var grammarNeutral4 = 16.3016f
+    @JvmField var grammarNeutral5 = 18.6848f
+    @JvmField var grammarSlope = 0.4647f
+    @JvmField var grammarMissingCost = 1.5102f
 
     /** How much more likely somebody draws this circle of the trace on a repeated key than elsewhere (ln) */
     fun circleOdds(trace: GlideTrace, circle: Int): Float {
@@ -271,6 +289,12 @@ internal class GlideParameters {
      * @param turned total change of direction meanwhile
      */
     fun roundEvidence(turned: Float) = if (turned > SECOND_ROUND) secondRoundEvidence else 0f
+
+    /** Extra dwell evidence when a key is hit three or more times by resting long instead of drawing two rounds */
+    fun secondDwellEvidence(trace: GlideTrace, point: Int, normalDwell: Float): Float {
+        val excess = trace.dwell[point] - normalDwell - SECOND_DWELL_START
+        return if (excess > 0f) secondDwellEvidence * (excess / SECOND_DWELL_START).coerceIn(0f, 1f) else 0f
+    }
 
     /**
      * How much more likely a key is hit twice than once at a point of the trace (ln), if the finger did not leave it
@@ -294,6 +318,9 @@ internal class GlideParameters {
     fun moveCost(trace: GlideTrace, circle: Int, turned: Float, dwell: Float, profile: GlideProfile?): Float {
         var cost = excursionCost + noReturnCost * max(1 - turned / CLEAR_RETURN, 0f) -
                 excursionDwellWeight * dwell.coerceIn(-maxExcursionDwell, maxExcursionDwell)
+        if (circle < 0 && turned > 0.75f * CLEAR_RETURN) {
+            cost -= returnTurnWeight * ((turned - 0.75f * CLEAR_RETURN) / (0.65f * CLEAR_RETURN)).coerceIn(0f, 1f)
+        }
         if (circle >= 0) cost = min(cost, circleCost - circleOdds(trace, circle))
         return cost - ln(profile?.moveRate ?: GlideProfile.MOVE_RATE)
     }
@@ -302,8 +329,14 @@ internal class GlideParameters {
         /** People touch a bit below the center of the keys, on average */
         const val TOUCH_OFFSET = 0.08f
 
+        /** Cold-start thumb shortfall pull prior when one-handed thumb mode is active */
+        const val DEFAULT_THUMB_PULL = 0.14f
+
         /** The finger turns by more than this in total if it makes more than one round or way back, in radians */
         private const val SECOND_ROUND = 7.5f
+
+        /** Minimum extra dwell above [normalDwell] (ln) before triple-repeat dwell evidence begins */
+        internal const val SECOND_DWELL_START = 0.85f
 
         /** Somebody who goes back to where he came from turns by this much at least, in radians */
         internal const val CLEAR_RETURN = 2.4f

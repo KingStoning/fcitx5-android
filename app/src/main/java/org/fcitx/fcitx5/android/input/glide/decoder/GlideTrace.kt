@@ -88,6 +88,9 @@ internal class GlideTrace {
     private val speed = FloatArray(MAX_POINTS)
     private val peak = FloatArray(MAX_POINTS)
 
+    /** Cumulative stationary hold excess (> [HOLD_BASELINE_MS]) over intervals [0, p) */
+    private val holdBefore = FloatArray(MAX_POINTS + 1)
+
     /** Twice the area between the way up to each point and the origin, see [roundness] */
     private val sweep = DoubleArray(MAX_POINTS)
 
@@ -201,6 +204,13 @@ internal class GlideTrace {
             sweep[next] = swept
             next++
         }
+        val holdBaseline = max(HOLD_BASELINE_MS, step * MAX_MOVING_PACE)
+        holdBefore[0] = 0f
+        for (p in 0 until size - 1) {
+            val dt = time[p + 1] - time[p]
+            holdBefore[p + 1] = holdBefore[p] + max(0f, dt - holdBaseline)
+        }
+        holdBefore[size] = holdBefore[size - 1]
     }
 
     private fun cross(ax: Float, ay: Float, bx: Float, by: Float) = ax.toDouble() * by - ay.toDouble() * bx
@@ -392,18 +402,22 @@ internal class GlideTrace {
 
     private fun measureDwell() {
         val length = (size - 1) * step
-        val pace = if (length > 0f) time[size - 1] / length else 0f
+        val rawDuration = time[size - 1] - time[0]
         lnSpeed = 0f
         for (i in 0 until size) {
             var to = i
             while (to < size - 1 && isNear(i, to + 1, EXCURSION_SIZE)) to++
             nearUntil[i] = to
         }
-        if (pace <= 0f) {
+        if (length <= 0f || rawDuration <= 0f) {
             dwell.fill(0f, 0, size)
             rest.fill(0f, 0, size)
             return
         }
+        val totalHold = holdBefore[size]
+        val minMovingDuration = min(rawDuration, max(MIN_MOVING_DURATION_MS, rawDuration * MIN_MOVING_FRACTION))
+        val movingDuration = max(rawDuration - totalHold, minMovingDuration)
+        val pace = movingDuration / length
         // from less than half to more than double the average speed, beyond that it says nothing more
         lnSpeed = ln(AVERAGE_PACE / pace).coerceIn(-1f, 1f)
         for (i in 0 until size) {
@@ -411,15 +425,22 @@ internal class GlideTrace {
             while (from > 0 && isNear(i, from - 1, REST_SIZE)) from--
             var to = i
             while (to < size - 1 && isNear(i, to + 1, REST_SIZE)) to++
-            val restTime = max(time[to] - time[from], MIN_DURATION)
+            val rawRestTime = time[to] - time[from]
+            val restTime = max(rawRestTime, MIN_DURATION)
             val restDist = (to - from) * step
-            val restPace = (time[size - 1] - restTime + AVERAGE_PACE) / (length - restDist + 1f)
+            // time[to] - time[from] spans intervals [from, to), matching holdBefore[to] - holdBefore[from]
+            val restHoldOutside = totalHold - (holdBefore[to] - holdBefore[from])
+            val restPace = (max(0f, rawDuration - rawRestTime - restHoldOutside) + AVERAGE_PACE) /
+                    (length - restDist + 1f)
             rest[i] = if (restDist <= 0f) restTime else max(0f, restTime - restDist * restPace)
             while (from > 0 && isNear(i, from - 1, DWELL_SIZE)) from--
             while (to < size - 1 && isNear(i, to + 1, DWELL_SIZE)) to++
-            val near = max(time[to] - time[from], MIN_DURATION)
+            val rawNear = time[to] - time[from]
+            val near = max(rawNear, MIN_DURATION)
+            val holdOutside = totalHold - (holdBefore[to] - holdBefore[from])
             // the pace elsewhere, more or less the usual one if there is not much of it
-            val paceElsewhere = (time[size - 1] - near + AVERAGE_PACE) / (length - (to - from) * step + 1)
+            val paceElsewhere = (max(0f, rawDuration - rawNear - holdOutside) + AVERAGE_PACE) /
+                    (length - (to - from) * step + 1f)
             dwell[i] = ln(near / paceElsewhere)
         }
     }
@@ -553,5 +574,11 @@ internal class GlideTrace {
 
         /** in ms, limits the speed when timestamps are equal */
         private const val MIN_DURATION = 1f
+
+        /** Stationary hold threshold per resampled interval (ms) above which deliberate pause excess is isolated */
+        private const val HOLD_BASELINE_MS = 40f
+        private const val MAX_MOVING_PACE = 266f
+        private const val MIN_MOVING_DURATION_MS = 20f
+        private const val MIN_MOVING_FRACTION = 0.25f
     }
 }

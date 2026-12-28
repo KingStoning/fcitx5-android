@@ -465,42 +465,38 @@ def word_pairs(spoken, followed, ended, phrases, probability, codes, max_pairs):
 
 
 def aux_entries(aux, syllables, min_weight=5.0, primary=None):
-    """Power 0.30 and #1 homophone dampening, because aux codes are typed when the wanted character is not #1"""
+    """Square root (power 0.50), matching the binary contract exp(-2 * auxCost) ~ W"""
+    del primary
     grouped = collections.defaultdict(lambda: collections.defaultdict(list))
     for (syllable, code, char), weight in aux.items():
         if syllable in syllables and weight > 0:
             grouped[syllable][code].append((weight, char))
     for syllable, codes in sorted(grouped.items()):
         entries = []
-        char_weights = collections.Counter()
         for code, chars in sorted(codes.items()):
             raw = sum(w for w, _ in chars)
             if raw < min_weight:
                 continue
-            for w, ch in chars:
-                char_weights[ch] += w
             best_char = min(chars, key=lambda item: (-item[0], item[1]))[1]
-            entries.append([code, raw ** 0.30, best_char])
+            entries.append((code, math.sqrt(raw), best_char))
         if not entries:
             continue
-        top_char = primary.get(syllable) if primary is not None else None
-        if top_char is None:
-            top_char = min(char_weights.items(), key=lambda item: (-item[1], item[0]))[0]
-        if len(entries) >= 2:
-            for entry in entries:
-                if entry[2] == top_char:
-                    entry[1] *= 0.30
         total = sum(entry[1] for entry in entries)
         for code, score, char in entries:
             yield syllable, code, -math.log(score / total), char
 
 
 HOMOPHONE_MAX_PER_NODE = {2: 4, 3: 2, 4: 2}
+HOMOPHONE_HIGH_2CHAR_CAP = 8
 DEFAULT_MAX_HOMOPHONES = 30000
+HOMOPHONE_MIN_WEIGHT = 150.0
 HOMOPHONE_MIN_RATIO = 0.01
+HOMOPHONE_HIGH_WEIGHT = 1500.0
+HOMOPHONE_HIGH_MIN_RATIO = 0.0015
 
 
-def word_homophones(probability, codes, max_homophones=DEFAULT_MAX_HOMOPHONES, min_ratio=HOMOPHONE_MIN_RATIO):
+def word_homophones(probability, codes, max_homophones=DEFAULT_MAX_HOMOPHONES, min_ratio=HOMOPHONE_MIN_RATIO,
+                    dict_weights=None, min_weight=HOMOPHONE_MIN_WEIGHT):
     """Selects top secondary homophones (keys, delta_cost, text) for ambiguous 2..4 char words."""
     grouped = collections.defaultdict(dict)
     for (text, keys), p in probability.items():
@@ -517,22 +513,33 @@ def word_homophones(probability, codes, max_homophones=DEFAULT_MAX_HOMOPHONES, m
         if total_p <= 0.0:
             continue
         ref_p = primary_p if primary_p > 0.0 else max(dist.values())
-        secondary = [(p, txt) for txt, p in dist.items() if txt != primary and len(txt) == nchars]
+        secondary = []
+        for txt, p in dist.items():
+            if txt == primary or len(txt) != nchars:
+                continue
+            if dict_weights is not None and dict_weights.get((txt, keys), 0.0) < min_weight:
+                continue
+            secondary.append((p, txt))
         if not secondary:
             continue
         secondary.sort(key=lambda item: (-item[0], item[1]))
-        cap = HOMOPHONE_MAX_PER_NODE[nchars]
+        base_cap = HOMOPHONE_MAX_PER_NODE[nchars]
         kept = 0
         for p, txt in secondary:
-            ratio = p / ref_p
-            if ratio < min_ratio:
+            is_high = dict_weights is not None and dict_weights.get((txt, keys), 0.0) >= HOMOPHONE_HIGH_WEIGHT
+            cap = HOMOPHONE_HIGH_2CHAR_CAP if (nchars == 2 and is_high) else base_cap
+            if kept >= cap:
                 break
+            req_ratio = min(min_ratio, HOMOPHONE_HIGH_MIN_RATIO) if is_high else min_ratio
+            ratio = p / ref_p
+            if ratio < req_ratio:
+                if not is_high:
+                    break
+                continue
             eff_p = math.exp(-wcost) * (p / total_p)
             delta = max(0.0, -math.log(ratio))
             candidates.append((eff_p, keys, delta, txt))
             kept += 1
-            if kept >= cap:
-                break
     candidates.sort(key=lambda item: (-item[0], item[1], item[3]))
     return [(keys, delta, txt) for _, keys, delta, txt in candidates[:max_homophones]]
 
@@ -564,7 +571,7 @@ def build(wanxiang, jieba, dialogues, subtitles, drama, path, count, max_pairs,
     ratio = bigram_ratio(phrases, probability, syllables, first / first.sum())
     pairs = word_pairs(pairs, followed, ended, phrase_pairs(words, jieba), probability, codes, max_pairs)
     primary = {k: t for k, (_, t) in codes.items() if len(k) == 2}
-    homophones = word_homophones(probability, codes, max_homophones=max_homophones)
+    homophones = word_homophones(probability, codes, max_homophones=max_homophones, dict_weights=words)
     size = write_model(path + '.tmp', [(k, c, t) for k, (c, t) in codes.items()], syllables, -np.log(ratio),
                        aux_entries(aux, set(syllables), primary=primary), pairs, homophones=homophones)
     os.replace(path + '.tmp', path)

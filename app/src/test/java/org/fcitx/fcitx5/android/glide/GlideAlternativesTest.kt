@@ -79,4 +79,69 @@ class GlideAlternativesTest {
         Assert.assertEquals(listOf("niR"), choose(Triple("nir", "a", 0.9f), Triple("niR", "妳", 0.005f)))
         Assert.assertEquals(emptyList<String>(), choose(Triple("nir", "a", 0.9f), Triple("niR", "妳", 0.001f)))
     }
+
+    @Test
+    fun neverEmitsDuplicateTextChips() {
+        // Pure-key and inline-aux readings that resolve to the same display text ("今天学习")
+        // must never produce two identical chips side-by-side.
+        val chosen1 = GlideAlternatives.choose(
+            listOf(
+                GlideResult("jbtmxxwu", "今天下午", 0f, 0.50f),
+                GlideResult("jbtmxtxi", "今天学习", 0f, 0.22f),
+                GlideResult("jbtmxtXxi", "今天学习", 0f, 0.12f),
+                GlideResult("jbtmxxxi", "今天消息", 0f, 0.06f)
+            ),
+            3
+        )
+        Assert.assertEquals(listOf("jbtmxtxi", "jbtmxxxi"), chosen1.map { it.keys })
+        Assert.assertEquals(chosen1.size, chosen1.map { it.text }.distinct().size)
+
+        // Reverse order (aux reading ranked ahead of pure reading with identical text)
+        val chosen2 = GlideAlternatives.choose(
+            listOf(
+                GlideResult("jbtmxxwu", "今天下午", 0f, 0.50f),
+                GlideResult("jbtmxtXxi", "今天学习", 0f, 0.22f),
+                GlideResult("jbtmxtxi", "今天学习", 0f, 0.12f),
+                GlideResult("jbtmxxxi", "今天消息", 0f, 0.06f)
+            ),
+            3
+        )
+        Assert.assertEquals(listOf("jbtmxtXxi", "jbtmxxxi"), chosen2.map { it.keys })
+        Assert.assertEquals(chosen2.size, chosen2.map { it.text }.distinct().size)
+    }
+
+    @Test
+    fun sameTextAuxNeverSuppressesDistinctAuxHomophone() {
+        // Full bar: same-text aux `viUdc` ("知道") must yield to distinct-text aux `viFdc` ("指导")
+        Assert.assertEquals(
+            listOf("vudc", "gidc", "viFdc"),
+            choose(
+                Triple("vidc", "知道", 0.60f),
+                Triple("viUdc", "知道", 0.15f),
+                Triple("vudc", "主刀", 0.08f),
+                Triple("gidc", "轨道", 0.05f),
+                Triple("viFdc", "指导", 0.008f)
+            )
+        )
+        // Non-full bar: distinct-text aux `viFdc` ("指导") is still appended even when `viUdc` is present
+        Assert.assertEquals(
+            listOf("viUdc", "vudc", "viFdc"),
+            choose(
+                Triple("vidc", "知道", 0.75f),
+                Triple("viUdc", "知道", 0.15f),
+                Triple("vudc", "主刀", 0.08f),
+                Triple("viFdc", "指导", 0.008f)
+            )
+        )
+        // Both below MIN_PROBABILITY: distinct-text `viFdc` ("指导") is preferred over same-text `viUdc` ("知道")
+        Assert.assertEquals(
+            listOf("vudc", "viFdc"),
+            choose(
+                Triple("vidc", "知道", 0.80f),
+                Triple("vudc", "主刀", 0.10f),
+                Triple("viUdc", "知道", 0.009f),
+                Triple("viFdc", "指导", 0.008f)
+            )
+        )
+    }
 }

@@ -15,6 +15,8 @@ import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideDecoder
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideGrammar
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideModel
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideNeuralReranker
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideParameters
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
@@ -35,6 +37,7 @@ object GlideEngineHolder {
     private data class Stamp(val file: File, val modified: Long, val size: Long)
 
     private var model: GlideModel? = null
+    private var reranker: GlideNeuralReranker? = null
     private var engine: GlideDecoder? = null
     private var grammarStamp: Stamp? = null
 
@@ -48,7 +51,14 @@ object GlideEngineHolder {
         try {
             val model = model ?: context.resources.openRawResource(R.raw.glide_flypy)
                 .use(GlideModel::load).also { model = it }
-            GlideDecoder(model, grammar?.let(::openGrammar)).also {
+            val reranker = reranker ?: try {
+                context.resources.openRawResource(R.raw.glide_reranker)
+                    .use(GlideNeuralReranker::load).also { reranker = it }
+            } catch (e: IOException) {
+                Timber.w(e, "Cannot load neural reranker for glide typing, falling back to linear decoder")
+                GlideNeuralReranker.NOOP.also { reranker = it }
+            }
+            GlideDecoder(model, grammar?.let(::openGrammar), null, GlideParameters(), reranker).also {
                 engine = it
                 grammarStamp = stamp
             }
@@ -78,6 +88,7 @@ object GlideEngineHolder {
     fun release() {
         scope.launch {
             model = null
+            reranker = null
             engine = null
             grammarStamp = null
             GlideProfiles.recentWords.clear()

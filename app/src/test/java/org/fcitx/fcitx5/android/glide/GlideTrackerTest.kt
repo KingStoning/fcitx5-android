@@ -350,4 +350,36 @@ class GlideTrackerTest {
         assertFalse(move(1, 750f, 75f, 835f, 75f, 65L, 125L))
         assertNotNull(tracker.up(1, 835f, 75f, 135L))
     }
+
+    @Test
+    fun toPathAtAppendsVirtualDwellPointWhenStationary() {
+        val points = GlidePoints()
+        points.add(150f, 75f, 100L)
+        points.add(250f, 75f, 200L)
+        assertEquals(200L, points.lastTime)
+
+        // <= 30ms stationary hold does not append an extra point
+        val shortHold = points.toPathAt(225L)
+        assertEquals(2, shortHold.size)
+        assertEquals(100, shortHold.t[1])
+
+        // > 30ms stationary hold appends a virtual point at the held coordinates without mutating buffer
+        val longHold = points.toPathAt(460L)
+        assertEquals(3, longHold.size)
+        assertEquals(250f, longHold.x[2], 0f)
+        assertEquals(75f, longHold.y[2], 0f)
+        assertEquals(360, longHold.t[2])
+        assertEquals(2, points.size)
+    }
+
+    @Test
+    fun rolloverBeforeDownPreservesStationaryDwell() {
+        down(0, 2, 100L)
+        assertTrue(move(0, 250f, 75f, 550f, 75f, 100L, 300L))
+        // Finger 0 rests stationary on key (550, 75) for 240ms until finger 1 touches down at t=540ms
+        val path = tracker.beforeDown(540L)
+        assertNotNull(path)
+        assertEquals(550f, path!!.x[path.size - 1], 0f)
+        assertEquals(440, path.t[path.size - 1])
+    }
 }

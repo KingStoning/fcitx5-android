@@ -48,9 +48,14 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
     private val meanX = FloatArray(MAX_KEYS)
     private val meanY = FloatArray(MAX_KEYS)
 
+    /** Inward Bezier corner-cutting (or hairpin overshoot) shift at each key */
+    private val cShiftX = FloatArray(MAX_KEYS)
+    private val cShiftY = FloatArray(MAX_KEYS)
+
     /** How often the key is repeated */
     private val stays = IntArray(MAX_KEYS)
     private val isEnd = BooleanArray(MAX_KEYS)
+    private var hasThumbPull = false
 
     /** Distance and direction from the key before */
     private val distance = FloatArray(MAX_KEYS)
@@ -105,12 +110,16 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
 
     fun hasMoved(k: Int) = hasMoved[k]
 
-    fun hasRested(k: Int) = !hasMoved[k] && trace.dwell[points[k]] - normalDwell[k] > CLEAR_REST
+    fun hasRested(k: Int) = !hasMoved[k] && trace.dwell[points[k]] - normalDwell[k] > HAS_RESTED_DWELL
 
     /** Unit vector from the key before [k], 0 if it's the same one */
     fun directionX(k: Int) = directionX[k]
 
     fun directionY(k: Int) = directionY[k]
+
+    internal fun cornerShiftX(k: Int) = cShiftX[k]
+
+    internal fun cornerShiftY(k: Int) = cShiftY[k]
 
     /** 1 if the finger just passed through, 0 if it turned */
     fun pass(k: Int) = pass[k]
@@ -143,11 +152,19 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
                     trace.reach.shiftX[letter]
             val ky = trace.keyY[letter] + (profile?.offsetY(GlideProfile.MIDDLE, letter) ?: GlideParameters.TOUCH_OFFSET) +
                     trace.reach.shiftY[letter]
+            val px = trace.reach.pullX[letter]
+            val py = trace.reach.pullY[letter]
+            val maxDist = if (px != 0f || py != 0f) {
+                MAX_DISTANCE + min(MAX_PULL_DISTANCE_BONUS, PULL_DISTANCE_SCALE * sqrt(px * px + py * py))
+            } else {
+                MAX_DISTANCE
+            }
+            val maxDistSq = maxDist * maxDist
             var count = 0
             for (i in 0 until size) {
                 val dx = trace.x[i] - kx
                 val dy = (trace.y[i] - ky) * invYScale
-                if (dx * dx + dy * dy < MAX_DISTANCE * MAX_DISTANCE) near[letter * size + count++] = i.toShort()
+                if (dx * dx + dy * dy < maxDistSq) near[letter * size + count++] = i.toShort()
             }
             nearCount[letter] = count
         }
@@ -397,9 +414,14 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         }
         var cost = 0f
         keyCount = keys
+        hasThumbPull = false
         for (k in 0 until keys) {
-            meanX[k] = (profile?.offsetX(role(k), key[k]) ?: 0f) + trace.reach.shiftX[key[k]]
-            meanY[k] = (profile?.offsetY(role(k), key[k]) ?: GlideParameters.TOUCH_OFFSET) + trace.reach.shiftY[key[k]]
+            val lk = key[k]
+            if (trace.reach.pullX[lk] != 0f || trace.reach.pullY[lk] != 0f) hasThumbPull = true
+            meanX[k] = (profile?.offsetX(role(k), lk) ?: 0f) + trace.reach.shiftX[lk]
+            meanY[k] = (profile?.offsetY(role(k), lk) ?: GlideParameters.TOUCH_OFFSET) + trace.reach.shiftY[lk]
+            cShiftX[k] = 0f
+            cShiftY[k] = 0f
             var sigma = parameters.matchViaSigma
             normalDwell[k] = parameters.normalDwell
             // unit vector of the longer axis, and how much longer it is
@@ -435,11 +457,20 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
                     ux /= norm
                     uy /= norm
                 }
-                stretch = parameters.matchTurnStretch * turn * turn
+                val turnSq = turn * turn
+                stretch = parameters.matchTurnStretch * turnSq
                 pass[k] = max(0f, 1 - turn / PASS_TURN)
-                normalDwell[k] += parameters.normalDwellStraight * (1 - turn * turn)
-                meanX[k] -= parameters.turnOvershoot * turn * turn * ux
-                meanY[k] -= parameters.turnOvershoot * turn * turn * uy
+                normalDwell[k] += parameters.normalDwellStraight * (1 - turnSq)
+                if (stays[k] == 0) {
+                    val minSeg = min(min(distance[k], distance[k + 1]), 2f)
+                    val speedBoost = 1f + 0.25f * max(0f, trace.lnSpeed)
+                    val cut = parameters.cornerCut * minSeg * turn * max(0f, 1f - 0.85f * turnSq) * speedBoost -
+                            parameters.turnOvershoot * turnSq * turnSq
+                    cShiftX[k] = cut * ux
+                    cShiftY[k] = cut * uy
+                    meanX[k] += cShiftX[k]
+                    meanY[k] += cShiftY[k]
+                }
             }
             val growth = 1 + parameters.distanceGrowth * (ln(1 + distance[max(k, 1)]) - AVERAGE_LN_DISTANCE)
             sigma *= growth
@@ -471,7 +502,8 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
     /** People slow down at keys they aim at, and even more so where they type a letter twice */
     private fun signCost(k: Int, point: Int): Float {
         if (stays[k] == 0) return passCost(k, point)
-        return passCost(k, point) - roundEvidence(k, trace.turnedAround(point)) -
+        val extraDwell = if (stays[k] >= 2) parameters.secondDwellEvidence(trace, point, normalDwell[k]) else 0f
+        return passCost(k, point) - roundEvidence(k, trace.turnedAround(point)) - extraDwell -
                 parameters.repeatEvidence(trace, point, normalDwell[k], profile)
     }
 
@@ -507,8 +539,12 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
                 lastBeforeAuxKey = k
                 val echoesAux = i < count - 1 && letters[i + 1] == letters[i]
                 val is1LetterAux = i + 2 >= count || (auxMask ushr (i + 2) and 1) == 0
-                if (echoesAux && !is1LetterAux && stays[k] == 1 && hasMoved[k]) cost += parameters.auxMoveCost
                 val rawRest = max(trace.restNear(points[k]), trace.restNear(leavePoints[k]))
+                if (echoesAux && !is1LetterAux && stays[k] == 1 && hasMoved[k] &&
+                    (trace.circleAt(points[k]) >= 0 || rawRest <= parameters.auxRestTime)
+                ) {
+                    cost += parameters.auxMoveCost
+                }
                 val isEndKey = k == 0 || k == keyCount - 1
                 if (echoesAux && is1LetterAux && k == keyCount - 1 && stays[k] == 1 && !isOnlyKey(keyCount)) {
                     val restBonus = if (rawRest > parameters.auxEchoEndRestTime) {
@@ -533,22 +569,33 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
                 ) {
                     continue
                 }
-                // A normal ~120ms repeat dwell on a repeated start/end key (e.g. uu in uuru) already accumulates
-                // restNear; require a clearly longer deliberate aux pause there unless the finger moved (circle/out-and-back).
+                // A normal ~120-140ms repeat dwell on a repeated key (e.g. uu in uuru, iii in niiilema) already
+                // accumulates restNear; require a clearly longer deliberate aux pause unless the finger moved.
                 val useRepeatedEndThreshold = isEndKey && stays[k] > 0 && !hasMoved[k]
-                val restStart = if (useRepeatedEndThreshold) parameters.auxRepeatedEndRestTime else parameters.auxRestTime
+                val preAuxStays = stays[k] - if (echoesAux) 1 else 0
+                val interiorRepeatShift = if (!isEndKey && preAuxStays > 0 && !hasMoved[k]) {
+                    INTERIOR_REPEAT_REST_SHIFT_MS * preAuxStays
+                } else 0f
+                val restStart =
+                    (if (useRepeatedEndThreshold) parameters.auxRepeatedEndRestTime else parameters.auxRestTime) +
+                            interiorRepeatShift
                 if (rawRest <= restStart) continue
-                val restEnd = if (useRepeatedEndThreshold) parameters.auxRepeatedEndLongRestTime else parameters.auxLongRestTime
+                val restEnd =
+                    (if (useRepeatedEndThreshold) parameters.auxRepeatedEndLongRestTime else parameters.auxLongRestTime) +
+                            interiorRepeatShift
                 val rest = (ln(rawRest / restStart) / ln(restEnd / restStart)).coerceIn(0f, 1f)
                 var bonus = parameters.auxRestWeight * rest
-                // When the first aux letter repeats the syllable's final key (e.g. hcCK or uijmMO), the dwell
-                // was already rewarded as repeatEvidence in signCost(); only credit any excess without double-counting.
-                if (echoesAux) {
-                    val repeatBonus = max(parameters.repeatEvidence(trace, points[k], normalDwell[k], profile), 0f)
+                // Whenever stays[k] > 0 (either echoing the first aux letter like hcCK/uijmMO, or an already-repeated
+                // base key like niii in niiiKlema), its dwell was already rewarded in signCost(); avoid double-counting.
+                if (stays[k] > 0) {
+                    var repeatBonus = max(parameters.repeatEvidence(trace, points[k], normalDwell[k], profile), 0f)
+                    if (stays[k] >= 2) {
+                        repeatBonus += parameters.secondDwellEvidence(trace, points[k], normalDwell[k])
+                    }
                     bonus = max(bonus - repeatBonus, 0f)
                 }
                 cost -= bonus
-                spanHasPreAuxRest = true
+                if (bonus > 0f || stays[k] == 0) spanHasPreAuxRest = true
             } else if ((auxMask ushr i and 1) != 0) {
                 if (i < lastNonAuxIdx) {
                     val k = letterKey[i]
@@ -594,29 +641,41 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
                 points[kEnd] - points[lastBeforeAuxKey] > DOUBLE_AUX_MIN_POINT_GAP
             ) {
                 val endRest = max(trace.restNear(points[kEnd]), trace.restNear(leavePoints[kEnd]))
-                if (endRest > parameters.auxEchoEndRestTime) {
+                val restBonus = if (endRest > parameters.auxEchoEndRestTime) {
                     val rest = (ln(endRest / parameters.auxEchoEndRestTime) /
                             ln(parameters.auxEchoEndLongRestTime / parameters.auxEchoEndRestTime)).coerceIn(0f, 1f)
-                    cost -= parameters.doubleAuxEndRestWeight * rest
-                }
+                    parameters.doubleAuxEndRestWeight * rest
+                } else 0f
+                val moveBonus = if (hasMoved[kEnd] &&
+                    trace.turned(points[kEnd], trace.size - 1) >= GlideParameters.CLEAR_RETURN
+                ) {
+                    parameters.doubleAuxEndMoveBonus
+                } else 0f
+                cost -= max(restBonus, moveBonus)
             }
         }
         return cost
     }
 
-    /** Takes the offset and the scale of the errors into account that all keys have in common */
+    /** Takes the offset, thumb reach residual, and error scale into account that all keys have in common */
     private fun finish(keys: Int, total: Float): Float {
         val size = trace.size
         val offsetPrecision = 1 / (parameters.offsetSigma * parameters.offsetSigma)
+        val pullPrecision = if (hasThumbPull) 1f / (parameters.pullPriorSigma * parameters.pullPriorSigma) else 1f
         var sumX = 0f
         var sumY = 0f
+        var sumP = 0f
         var axx = offsetPrecision
         var axy = 0f
         var ayy = offsetPrecision
+        var axp = 0f
+        var ayp = 0f
+        var app = pullPrecision
         var index = 0
         var signs = 0f
         for (k in keys - 1 downTo 0) {
-            val start = key[k] * size
+            val lk = key[k]
+            val start = lk * size
             val row = k * GlideTrace.MAX_POINTS
             val point: Int
             var leave = size - 1
@@ -636,19 +695,43 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             leavePoints[k] = leave
             val circle = trace.circleAt(point)
             hasMoved[k] = leave != point || circle >= 0 && parameters.circleOdds(trace, circle) > CLEAR_CIRCLE
-            val ex = trace.x[point] - trace.keyX[key[k]] - meanX[k]
-            val ey = (trace.y[point] - trace.keyY[key[k]] - meanY[k]) * invYScale
-            sumX += wxx[k] * ex + wxy[k] * ey
-            sumY += wxy[k] * ex + wyy[k] * ey
+            val ex = trace.x[point] - trace.keyX[lk] - meanX[k]
+            val ey = (trace.y[point] - trace.keyY[lk] - meanY[k]) * invYScale
+            val fx = wxx[k] * ex + wxy[k] * ey
+            val fy = wxy[k] * ex + wyy[k] * ey
+            sumX += fx
+            sumY += fy
             axx += wxx[k]
             axy += wxy[k]
             ayy += wyy[k]
+            if (hasThumbPull) {
+                val px = trace.reach.pullX[lk]
+                val py = trace.reach.pullY[lk] * invYScale
+                sumP += px * fx + py * fy
+                val wxp = wxx[k] * px + wxy[k] * py
+                val wyp = wxy[k] * px + wyy[k] * py
+                axp += wxp
+                ayp += wyp
+                app += px * wxp + py * wyp
+            }
             signs += signCost(k, point)
             if (k < keys - 1 && stays[k] > 0 && stays[k + 1] > 0) signs += sharedEvidence(k + 1, leave, points[k + 1])
             index = if (k > 0) back[row + index].toInt() else 0
         }
         val determinant = axx * ayy - axy * axy
-        val explained = (ayy * sumX * sumX - 2 * axy * sumX * sumY + axx * sumY * sumY) / determinant / 2
+        var explained = (ayy * sumX * sumX - 2 * axy * sumX * sumY + axx * sumY * sumY) / determinant / 2
+        var logDetHalf = ln(determinant / (offsetPrecision * offsetPrecision)) / 2
+        if (hasThumbPull) {
+            val invDet2 = 1f / determinant
+            val vX = (ayy * axp - axy * ayp) * invDet2
+            val vY = (-axy * axp + axx * ayp) * invDet2
+            val oX0 = (ayy * sumX - axy * sumY) * invDet2
+            val oY0 = (-axy * sumX + axx * sumY) * invDet2
+            val schurP = max(app - (axp * vX + ayp * vY), pullPrecision)
+            val resP = sumP - (axp * oX0 + ayp * oY0)
+            explained += 0.5f * (resP * resP) / schurP
+            logDetHalf += 0.5f * ln(schurP / pullPrecision)
+        }
         val squares = max(total - signs - explained, 0f)
         val freedom = 2 * keys + parameters.bendFreedom * (keys - 1)
         val speedScale = parameters.speedExponent * trace.lnSpeed
@@ -664,7 +747,7 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
             val part = squares * exp(-2 * lnScale)
             likelihood += exp((-part + reference - freedom * lnScale).toDouble())
         }
-        return signs + ln(determinant / (offsetPrecision * offsetPrecision)) / 2 + reference -
+        return signs + logDetHalf + reference -
                 ln(likelihood / SCALES).toFloat()
     }
 
@@ -673,12 +756,18 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
 
         /** in key widths */
         private const val MAX_DISTANCE = 1.5f
+        private const val PULL_DISTANCE_SCALE = 0.35f
+        private const val MAX_PULL_DISTANCE_BONUS = 0.55f
 
         /** See [GlideParameters.circleOdds]: that's hardly by chance */
         private const val CLEAR_CIRCLE = 2.5f
 
-        /** Longer than usual by this much (ln) is a rest */
+        /** Longer than usual by this much (ln) is a clear rest for firewall guards, or an observable repeat dwell */
         private const val CLEAR_REST = 0.75f
+        private const val HAS_RESTED_DWELL = 0.38f
+
+        /** Extra pre-aux rest threshold shift (ms) per pre-aux stay on a repeated interior key (e.g. niii in niiilema) */
+        private const val INTERIOR_REPEAT_REST_SHIFT_MS = 140f
 
         /** Mean of ln(1 + distance from key to key) */
         private const val AVERAGE_LN_DISTANCE = 1.2f

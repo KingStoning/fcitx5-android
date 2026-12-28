@@ -18,7 +18,9 @@ class GlideComposition {
         val signature: String,
         val known: Boolean = true,
         val pendingInitial: Char = NONE,
-        val previousSyllable: String = ""
+        val previousSyllable: String = "",
+        val auxCount: Int = 0,
+        val slashAux: Boolean = false
     )
 
     /** the glide that produced current composition */
@@ -41,16 +43,53 @@ class GlideComposition {
         return GlideContext(aux, s.pendingInitial, s.previousSyllable, previousText)
     }
 
-    fun onLetter(before: String, letter: Char, after: String) {
+    /**
+     * Records a manually typed key while composing.
+     *
+     * @param mergedIntoPreviousSyllable true when Rime merged a lowercase letter into the
+     * preceding complete syllable as a direct auxiliary code rather than opening a new syllable
+     * segment in preedit.
+     * @param openedNewSyllable true when Rime explicitly opened a new 1-letter syllable segment
+     * (e.g. after a 1-letter slash-aux when the 2nd letter is not a valid aux extension).
+     */
+    fun onLetter(
+        before: String,
+        letter: Char,
+        after: String,
+        mergedIntoPreviousSyllable: Boolean = false,
+        openedNewSyllable: Boolean = false
+    ) {
         val s = stateAt(before)
         state = when {
             after.isEmpty() -> State("")
             !s.known -> State(after, known = false)
-            letter in 'A'..'Z' && s.pendingInitial == NONE && s.previousSyllable.isNotEmpty() ->
-                s.copy(signature = after)
+            letter == '/' -> {
+                if (s.pendingInitial == NONE && s.previousSyllable.isNotEmpty() && s.auxCount == 0 && !s.slashAux) {
+                    s.copy(signature = after, slashAux = true)
+                } else {
+                    State(after, known = false)
+                }
+            }
+            letter in 'A'..'Z' -> {
+                if (s.pendingInitial == NONE && s.previousSyllable.isNotEmpty() && s.auxCount < 2) {
+                    val nextAux = s.auxCount + 1
+                    s.copy(signature = after, auxCount = nextAux, slashAux = s.slashAux && nextAux < 2)
+                } else {
+                    State(after, known = false)
+                }
+            }
             letter !in 'a'..'z' -> State(after, known = false)
-            s.pendingInitial == NONE -> s.copy(signature = after, pendingInitial = letter)
-            else -> State(after, previousSyllable = "${s.pendingInitial}$letter")
+            s.pendingInitial != NONE ->
+                State(after, previousSyllable = "${s.pendingInitial}$letter")
+            s.slashAux && s.previousSyllable.isNotEmpty() && s.auxCount < 2 && !(s.auxCount == 1 && openedNewSyllable) -> {
+                val nextAux = s.auxCount + 1
+                s.copy(signature = after, auxCount = nextAux, slashAux = nextAux < 2)
+            }
+            mergedIntoPreviousSyllable && s.previousSyllable.isNotEmpty() && s.auxCount < 2 -> {
+                val nextAux = s.auxCount + 1
+                s.copy(signature = after, auxCount = nextAux, slashAux = false)
+            }
+            else -> s.copy(signature = after, pendingInitial = letter, auxCount = 0, slashAux = false)
         }
         lastGlide = null
     }
@@ -69,7 +108,13 @@ class GlideComposition {
             lastGlide = null
             return
         }
-        state = State(after, previousSyllable = lastSyllable(beforeGlide.pendingInitial, result))
+        val prevSyl = lastSyllable(beforeGlide.pendingInitial, result)
+        val trailingAux = if (prevSyl.isNotEmpty()) {
+            result.keys.takeLastWhile { it in 'A'..'Z' }.length.coerceAtMost(2)
+        } else {
+            0
+        }
+        state = State(after, previousSyllable = prevSyl, auxCount = trailingAux)
         lastGlide = Glide(result.keys, after)
     }
 

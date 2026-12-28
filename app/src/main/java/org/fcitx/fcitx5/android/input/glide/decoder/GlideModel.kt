@@ -12,7 +12,7 @@ import java.nio.ByteOrder
 import java.util.Arrays
 import kotlin.math.exp
 import kotlin.math.ln
-import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * Language data for [GlideDecoder]: a letter trie with word costs, costs of neighbouring syllables and words, and
@@ -28,7 +28,7 @@ class GlideModel private constructor(
     private val cost: ByteArray,
     private val textLength: ByteArray,
     private val textPool: CharArray,
-    syllableCodes: IntArray,
+    private val syllableCodes: IntArray,
     private val bigram: ByteArray,
     internal val auxStart: IntArray,
     internal val auxFirst: ByteArray,
@@ -70,10 +70,15 @@ class GlideModel private constructor(
 
     /** Trie node of each two-letter syllable, or -1 */
     private val syllableNodes = IntArray(syllableCodes.size) { -1 }
+    private val syllablePrimaryChar = CharArray(syllableCodes.size)
+    private val syllableHasPrimary = BooleanArray(syllableCodes.size)
 
     /** Context of each syllable, or -1 */
     private val syllableContext = IntArray(syllableCodes.size) { -1 }
     private val contextOfText = HashMap<String, Int>(2 * contextNodes.size)
+
+    /** Context of the 1-character word corresponding to each auxiliary entry, or -1 */
+    private val auxEntryCtx = IntArray(auxCost.size) { -1 }
 
     /** Minimum pair cost (capped at <= 0) for each context */
     private val minPairCost = FloatArray(contextNodes.size)
@@ -94,6 +99,10 @@ class GlideModel private constructor(
     /** Top-K homophone characters and their relative prior penalties per syllable */
     private val homophoneChars = Array(syllableCodes.size) { EMPTY_CHARS }
     private val homophoneCosts = Array(syllableCodes.size) { EMPTY_FLOATS }
+
+    /** Compact open-addressing map from Char -> up to 6 packed 10-bit syllable IDs (count in bits 60..63) */
+    private val charSylKeys: CharArray
+    private val charSylPacked: LongArray
 
     val nodeCount get() = childMask.size
     val wordCount get() = textLength.size
@@ -154,7 +163,15 @@ class GlideModel private constructor(
             val code = syllableCodes[i]
             check(code < syllableIndex.size && (i == 0 || code > syllableCodes[i - 1])) { "bad syllable $code" }
             syllableIndex[code] = i.toShort()
-            syllableNodes[i] = syllableNode(code / LETTERS, code % LETTERS)
+            val node = syllableNode(code / LETTERS, code % LETTERS)
+            syllableNodes[i] = node
+            if (node >= 0 && isWord(node)) {
+                val wIdx = wordIndex(node)
+                if ((textLength[wIdx].toInt() and 0xff) == 1) {
+                    syllablePrimaryChar[i] = textPool[wordStart(wIdx)]
+                    syllableHasPrimary[i] = true
+                }
+            }
         }
 
         if (contextNodes.isNotEmpty()) {
@@ -197,6 +214,289 @@ class GlideModel private constructor(
             }
         }
 
+        if (contextNodes.isNotEmpty() && auxChar.isNotEmpty()) {
+            val oneCharCtx = IntArray(0x10000) { -1 }
+            for (i in contextNodes.indices) {
+                val cNode = contextNodes[i]
+                val wIdx = wordIndex(cNode)
+                if ((textLength[wIdx].toInt() and 0xff) == 1) {
+                    val chCode = textPool[wordStart(wIdx)].code
+                    val prev = oneCharCtx[chCode]
+                    if (prev < 0 || wordCost(cNode) < wordCost(contextNodes[prev])) {
+                        oneCharCtx[chCode] = i
+                    }
+                }
+            }
+            for (s in 0 until syllableCount) {
+                val sCtx = syllableContext[s]
+                val hasPri = syllableHasPrimary[s]
+                val priCh = syllablePrimaryChar[s]
+                for (e in auxStart[s] until auxStart[s + 1]) {
+                    auxEntryCtx[e] = if (sCtx >= 0 && hasPri && auxChar[e] == priCh) {
+                        sCtx
+                    } else {
+                        oneCharCtx[auxChar[e].code]
+                    }
+                }
+            }
+        }
+
+        // Precompute compact primitive Char -> syllables table (and 1-pass lexicon marginal character prior on full models)
+        val calibrateLexicon = textLength.size >= LEXICON_CALIBRATION_MIN_WORDS &&
+            auxCost.isNotEmpty() && syllableCount > 0
+        val csSize = if (syllableCount == 0) {
+            0
+        } else if (!calibrateLexicon && auxChar.size < 2048) {
+            nextPowerOfTwo(maxOf(16, (auxChar.size + minOf(textLength.size, 2048) * 4) * 2)).coerceAtMost(CHAR_SYL_TABLE_SIZE)
+        } else if (auxChar.size > 20_000) {
+            CHAR_SYL_TABLE_SIZE * 2
+        } else {
+            CHAR_SYL_TABLE_SIZE
+        }
+        val csKeys = CharArray(csSize)
+        val csPacked = LongArray(csSize)
+        val csMask = csSize - 1
+        val csMaxFill = csSize - (csSize ushr 3)
+        var csDistinct = 0
+
+        fun addCharSyllable(ch: Char, syl: Int) {
+            if (csSize == 0 || syl !in 0 until syllableCount) return
+            var slot = charHash(ch, csMask)
+            while (true) {
+                val packed = csPacked[slot]
+                if (packed == 0L) {
+                    if (csDistinct >= csMaxFill) return
+                    csKeys[slot] = ch
+                    csPacked[slot] = (1L shl 60) or syl.toLong()
+                    csDistinct++
+                    return
+                }
+                if (csKeys[slot] == ch) {
+                    val cnt = (packed ushr 60).toInt()
+                    for (k in 0 until cnt) {
+                        if (((packed ushr (10 * k)) and 0x3ffL).toInt() == syl) return
+                    }
+                    if (cnt < MAX_PACKED_SYLLABLES_PER_CHAR) {
+                        csPacked[slot] = ((cnt + 1).toLong() shl 60) or
+                            (packed and 0x0fff_ffff_ffff_ffffL) or
+                            (syl.toLong() shl (10 * cnt))
+                    }
+                    return
+                }
+                slot = (slot + 1) and csMask
+            }
+        }
+
+        for (s in 0 until syllableCount) {
+            if (syllableHasPrimary[s]) {
+                addCharSyllable(syllablePrimaryChar[s], s)
+            }
+            for (e in auxStart[s] until auxStart[s + 1]) {
+                addCharSyllable(auxChar[e], s)
+            }
+        }
+
+        var lexEntryMass: DoubleArray? = null
+        var lexSylTotal: DoubleArray? = null
+        var canonHead: IntArray? = null
+        var sameCharCount: ByteArray? = null
+
+        if (syllableCount > 0 && textLength.isNotEmpty() && Integer.bitCount(childMask[0]) > 0) {
+            val htSize = if (calibrateLexicon) nextPowerOfTwo(maxOf(16, auxCost.size * 2)) else 0
+            val htMask = htSize - 1
+            val htKeys = if (calibrateLexicon) IntArray(htSize) { -1 } else EMPTY_INTS
+            val htHead = if (calibrateLexicon) IntArray(htSize) { -1 } else EMPTY_INTS
+            val cHead = if (calibrateLexicon) IntArray(auxCost.size) else EMPTY_INTS
+            val sCount = if (calibrateLexicon) ByteArray(auxCost.size) else EMPTY_BYTES
+            val lMass = if (calibrateLexicon) DoubleArray(auxCost.size) else EMPTY_DOUBLES
+            val lSylTot = if (calibrateLexicon) DoubleArray(syllableCount) else EMPTY_DOUBLES
+
+            if (calibrateLexicon) {
+                for (s in 0 until syllableCount) {
+                    for (e in auxStart[s] until auxStart[s + 1]) {
+                        val key = (s shl 16) or auxChar[e].code
+                        var slot = sylCharHash(key, htMask)
+                        while (true) {
+                            val cur = htKeys[slot]
+                            if (cur == -1) {
+                                htKeys[slot] = key
+                                htHead[slot] = e
+                                cHead[e] = e
+                                sCount[e] = 1
+                                break
+                            }
+                            if (cur == key) {
+                                val head = htHead[slot]
+                                cHead[e] = head
+                                val curCnt = sCount[head].toInt() and 0xff
+                                if (curCnt < 255) sCount[head] = (curCnt + 1).toByte()
+                                break
+                            }
+                            slot = (slot + 1) and htMask
+                        }
+                    }
+                }
+            }
+
+            val hasHomBitset = if (homNode.isNotEmpty()) {
+                IntArray((childMask.size + 31) ushr 5).also { bits ->
+                    for (hn in homNode) {
+                        bits[hn ushr 5] = bits[hn ushr 5] or (1 shl (hn and 31))
+                    }
+                }
+            } else {
+                EMPTY_INTS
+            }
+
+            val maxDescentDepth = if (calibrateLexicon) Int.MAX_VALUE else MAX_COMPOUND_CHARS * 2
+            var stackNode = IntArray(256)
+            var stackDepth = IntArray(256)
+            var stackLetter = IntArray(256)
+            var letterPath = IntArray(32)
+            var sylStack = IntArray(16)
+            var top = 0
+
+            var rootMask = childMask[0]
+            var rootChild = firstChild[0]
+            while (rootMask != 0) {
+                val letter = Integer.numberOfTrailingZeros(rootMask)
+                stackNode[top] = rootChild++
+                stackDepth[top] = 1
+                stackLetter[top] = letter
+                top++
+                rootMask = rootMask and (rootMask - 1)
+            }
+
+            while (top > 0) {
+                top--
+                val d = stackNode[top]
+                val depth = stackDepth[top]
+                val letter = stackLetter[top]
+                if (depth > letterPath.size) {
+                    letterPath = letterPath.copyOf(maxOf(letterPath.size * 2, depth + 2))
+                    sylStack = sylStack.copyOf(maxOf(sylStack.size * 2, (depth ushr 1) + 2))
+                }
+                letterPath[depth - 1] = letter
+                if ((depth and 1) == 0) {
+                    val nSyls = depth ushr 1
+                    sylStack[nSyls - 1] = syllable(letterPath[depth - 2], letter)
+                    if (isWord(d)) {
+                        val wIdx = wordIndex(d)
+                        val tLen = textLength[wIdx].toInt() and 0xff
+                        if (tLen == nSyls) {
+                            val wCost = wordCost(d)
+                            val tStart = wordStart(wIdx)
+                            val indexCompound = !calibrateLexicon ||
+                                (nSyls in 2..MAX_COMPOUND_CHARS && wCost <= COMPOUND_POLYPHONE_MAX_COST)
+                            if (calibrateLexicon) {
+                                val pNode = exp(-wCost.toDouble())
+                                for (m in 0 until nSyls) {
+                                    val sm = sylStack[m]
+                                    if (sm < 0) continue
+                                    val ch = textPool[tStart + m]
+                                    if (indexCompound) addCharSyllable(ch, sm)
+                                    val key = (sm shl 16) or ch.code
+                                    var slot = sylCharHash(key, htMask)
+                                    while (true) {
+                                        val cur = htKeys[slot]
+                                        if (cur == -1) break
+                                        if (cur == key) {
+                                            lMass[htHead[slot]] += pNode
+                                            lSylTot[sm] += pNode
+                                            break
+                                        }
+                                        slot = (slot + 1) and htMask
+                                    }
+                                }
+                            } else if (nSyls in 2..MAX_COMPOUND_CHARS) {
+                                for (m in 0 until nSyls) {
+                                    val sm = sylStack[m]
+                                    if (sm >= 0) addCharSyllable(textPool[tStart + m], sm)
+                                }
+                            }
+
+                            if (hasHomBitset.isNotEmpty() && ((hasHomBitset[d ushr 5] ushr (d and 31)) and 1) != 0) {
+                                val hit = Arrays.binarySearch(homNode, d)
+                                if (hit >= 0) {
+                                    var lo = hit
+                                    while (lo > 0 && homNode[lo - 1] == d) lo--
+                                    var hi = hit + 1
+                                    while (hi < homNode.size && homNode[hi] == d) hi++
+                                    var hPos = homStart(lo)
+                                    for (h in lo until hi) {
+                                        val hLen = homLen[h].toInt() and 0xff
+                                        if (hLen == nSyls) {
+                                            val hCost = wCost + (homDelta[h].toInt() and 0xff) * costUnit
+                                            val idxHomCompound = !calibrateLexicon ||
+                                                (nSyls in 2..MAX_COMPOUND_CHARS && hCost <= COMPOUND_POLYPHONE_MAX_COST)
+                                            if (calibrateLexicon) {
+                                                val pHom = exp(-hCost.toDouble())
+                                                for (m in 0 until nSyls) {
+                                                    val sm = sylStack[m]
+                                                    if (sm < 0) continue
+                                                    val ch = homText[hPos + m]
+                                                    if (idxHomCompound) addCharSyllable(ch, sm)
+                                                    val key = (sm shl 16) or ch.code
+                                                    var slot = sylCharHash(key, htMask)
+                                                    while (true) {
+                                                        val cur = htKeys[slot]
+                                                        if (cur == -1) break
+                                                        if (cur == key) {
+                                                            lMass[htHead[slot]] += pHom
+                                                            lSylTot[sm] += pHom
+                                                            break
+                                                        }
+                                                        slot = (slot + 1) and htMask
+                                                    }
+                                                }
+                                            } else if (nSyls in 2..MAX_COMPOUND_CHARS) {
+                                                for (m in 0 until nSyls) {
+                                                    val sm = sylStack[m]
+                                                    if (sm >= 0) addCharSyllable(homText[hPos + m], sm)
+                                                }
+                                            }
+                                        }
+                                        hPos += hLen
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (depth < maxDescentDepth) {
+                    var cMask = childMask[d]
+                    if (cMask != 0) {
+                        val cc = Integer.bitCount(cMask)
+                        if (top + cc > stackNode.size) {
+                            val newCap = maxOf(stackNode.size * 2, top + cc)
+                            stackNode = stackNode.copyOf(newCap)
+                            stackDepth = stackDepth.copyOf(newCap)
+                            stackLetter = stackLetter.copyOf(newCap)
+                        }
+                        var cIdx = firstChild[d]
+                        val nextDepth = depth + 1
+                        while (cMask != 0) {
+                            val cLetter = Integer.numberOfTrailingZeros(cMask)
+                            stackNode[top] = cIdx++
+                            stackDepth[top] = nextDepth
+                            stackLetter[top] = cLetter
+                            top++
+                            cMask = cMask and (cMask - 1)
+                        }
+                    }
+                }
+            }
+
+            if (calibrateLexicon) {
+                lexEntryMass = lMass
+                lexSylTotal = lSylTot
+                canonHead = cHead
+                sameCharCount = sCount
+            }
+        }
+        charSylKeys = csKeys
+        charSylPacked = csPacked
+
         val tempChars = CharArray(MAX_HOMOPHONES)
         val tempCosts = FloatArray(MAX_HOMOPHONES)
         val maxFirstEntries = minOf(auxFirst.size, syllableCount * LETTERS)
@@ -204,19 +504,14 @@ class GlideModel private constructor(
         val tmpFirstBest = IntArray(maxFirstEntries)
         val tmpFirstEntryStart = IntArray(maxFirstEntries)
         val firstW1Buf = DoubleArray(LETTERS)
-        val firstSumRaw1Buf = DoubleArray(LETTERS)
+        val firstBestRaw1Buf = FloatArray(LETTERS)
         val firstBestBuf = IntArray(LETTERS)
         val firstEntryStartBuf = IntArray(LETTERS)
         var firstTotal = 0
 
         for (s in 0 until syllableCount) {
-            val node = syllableNodes[s]
-            val primaryChar = if (node >= 0 && isWord(node)) {
-                val t = text(node)
-                if (t.length == 1) t[0] else '\u0000'
-            } else {
-                '\u0000'
-            }
+            val hasPrimary = syllableHasPrimary[s]
+            val primaryChar = if (hasPrimary) syllablePrimaryChar[s] else '\u0000'
 
             val start = auxStart[s]
             val end = auxStart[s + 1]
@@ -224,20 +519,110 @@ class GlideModel private constructor(
 
             if (count > 0) {
                 var sumRaw = 0.0
-                var maxNonPrimaryWeight = 0.0
-                var maxNonPrimaryRaw = 0.0
+                var sumU = 0.0
                 val wRaw = DoubleArray(count)
+                val uZi = DoubleArray(count)
+                val cEff = FloatArray(count)
+                for (k in 0 until count) {
+                    val e = start + k
+                    val rc = auxCost(e)
+                    cEff[k] = rc
+                    val w = exp(-rc.toDouble())
+                    wRaw[k] = w
+                    sumRaw += w
+                    val u = w * w
+                    uZi[k] = u
+                    sumU += u
+                }
+
+                if (calibrateLexicon && count >= 2 && sumU > 0.0 && sumRaw > 0.0) {
+                    val sylLexTot = lexSylTotal!![s]
+                    if (sylLexTot > 0.0) {
+                        val lMass = lexEntryMass!!
+                        val cHead = canonHead!!
+                        val sCnt = sameCharCount!!
+                        var priLexMass = 0.0
+                        var priZiU = 0.0
+                        if (hasPrimary) {
+                            for (k in 0 until count) {
+                                val e = start + k
+                                if (auxChar[e] == primaryChar) {
+                                    val head = cHead[e]
+                                    priLexMass += lMass[head] / (sCnt[head].toInt() and 0xff)
+                                    priZiU += uZi[k]
+                                }
+                            }
+                        }
+                        val priLexShare = priLexMass / sylLexTot
+                        val priZiShare = priZiU / sumU
+                        val funcDom = maxOf(priLexShare, priZiShare) > AUX_LEX_FUNC_DOM_SHARE
+
+                        var minPriRawByte = Int.MAX_VALUE
+                        var minNpRawByte = Int.MAX_VALUE
+                        for (k in 0 until count) {
+                            val e = start + k
+                            val rc = cEff[k]
+                            val isPri = hasPrimary && auxChar[e] == primaryChar
+                            val rawByte = auxCost[e].toInt() and 0xff
+                            if (isPri) {
+                                if (rawByte < minPriRawByte) minPriRawByte = rawByte
+                            } else {
+                                if (rawByte < minNpRawByte) minNpRawByte = rawByte
+                            }
+                            val pZi = if (funcDom) {
+                                uZi[k] / sumU
+                            } else {
+                                0.5 * (uZi[k] / sumU) + 0.5 * (wRaw[k] / sumRaw)
+                            }
+                            val head = cHead[e]
+                            val lm = lMass[head] / (sCnt[head].toInt() and 0xff)
+                            val pLex = (lm + AUX_LEX_SMOOTH) / (sylLexTot + AUX_LEX_SMOOTH * count)
+                            var rawShift = AUX_LEX_BLEND * ln(pZi / pLex)
+                            if (rawShift > 0.0) {
+                                if (isPri) {
+                                    rawShift = 0.0
+                                } else {
+                                    val ratioM = lm / AUX_LEX_TAPER_MASS
+                                    rawShift /= (1.0 + ratioM * ratioM)
+                                }
+                            }
+                            val shift = rawShift.coerceIn(AUX_LEX_CLAMP_LO, AUX_LEX_CLAMP_HI)
+                            var calibrated = maxOf(0f, rc + shift.toFloat())
+                            if (lm == 0.0 && funcDom && !isPri) {
+                                calibrated = maxOf(calibrated, AUX_LEX_ZERO_FUNC_FLOOR)
+                            }
+                            cEff[k] = calibrated
+                        }
+
+                        if (minPriRawByte <= minNpRawByte && minNpRawByte < Int.MAX_VALUE) {
+                            var minNpCeff = Float.POSITIVE_INFINITY
+                            var bestPriK = -1
+                            var bestPriCeff = Float.POSITIVE_INFINITY
+                            for (k in 0 until count) {
+                                if (hasPrimary && auxChar[start + k] == primaryChar) {
+                                    if (cEff[k] < bestPriCeff) {
+                                        bestPriCeff = cEff[k]
+                                        bestPriK = k
+                                    }
+                                } else if (cEff[k] < minNpCeff) {
+                                    minNpCeff = cEff[k]
+                                }
+                            }
+                            if (bestPriK >= 0 && bestPriCeff > minNpCeff) {
+                                cEff[bestPriK] = minNpCeff
+                            }
+                        }
+                    }
+                }
+
+                var maxNonPrimaryWeight = 0.0
                 val wAdj = DoubleArray(count)
                 for (k in 0 until count) {
                     val e = start + k
-                    val w = exp(-auxCost(e).toDouble())
-                    wRaw[k] = w
-                    sumRaw += w
-                    val adj = w.pow(AUX_FLATTEN_POWER)
+                    val adj = exp(-hingedAuxCost(cEff[k]))
                     wAdj[k] = adj
-                    if (auxChar[e] != primaryChar) {
+                    if (!(hasPrimary && auxChar[e] == primaryChar)) {
                         if (adj > maxNonPrimaryWeight) maxNonPrimaryWeight = adj
-                        if (w > maxNonPrimaryRaw) maxNonPrimaryRaw = w
                     }
                 }
                 var sumAdj = 0.0
@@ -245,7 +630,7 @@ class GlideModel private constructor(
                 for (k in 0 until count) {
                     val e = start + k
                     var adj = wAdj[k]
-                    if (count >= 2 && auxChar[e] == primaryChar) {
+                    if (count >= 2 && hasPrimary && auxChar[e] == primaryChar) {
                         val floor = minOf(adj, primaryFloor)
                         adj = maxOf(adj * AUX_PRIMARY_DAMPEN, floor)
                         wAdj[k] = adj
@@ -255,18 +640,18 @@ class GlideModel private constructor(
                 val targetMass = if (sumRaw < 0.9) sumRaw else 1.0
                 for (k in 0 until count) {
                     val e = start + k
-                    val rawCost = auxCost(e)
+                    val effCost = cEff[k]
                     val p = if (sumAdj > 0.0) wAdj[k] / sumAdj * targetMass else 0.0
                     auxScoreCost[e] = if (p > 0.0) {
                         (-ln(p)).toFloat().coerceAtLeast(0f) +
-                            maxOf(0f, rawCost - AUX_TWO_RARE_THRESHOLD) * AUX_TWO_RARE_SLOPE
+                            maxOf(0f, effCost - AUX_TWO_RARE_THRESHOLD) * AUX_TWO_RARE_SLOPE
                     } else {
-                        rawCost
+                        effCost
                     }
                 }
 
-                // Precompute 1-letter aux tables grouped by distinct 1st-aux letter (sorted ascending)
-                val primaryFloor1 = maxNonPrimaryRaw * AUX_FIRST_PRIMARY_MIN_RATIO
+                // Precompute 1-letter aux tables grouped by distinct 1st-aux letter using L2 norm on hinged weights
+                val primaryFloor1 = maxNonPrimaryWeight * AUX_FIRST_PRIMARY_MIN_RATIO
                 var mask = 0
                 var distinctCount = 0
                 var sumFirstW1 = 0.0
@@ -275,22 +660,23 @@ class GlideModel private constructor(
                     val c = auxFirst[e].toInt()
                     mask = mask or (1 shl c)
                     var maxW1 = 0.0
-                    var sumW1 = 0.0
-                    var sumRaw1 = 0.0
+                    var sumW1Sq = 0.0
+                    var bestRaw1 = Float.POSITIVE_INFINITY
                     var bestE = e
                     var bestC = auxScoreCost[e]
                     val runStart = e
                     while (e < end && auxFirst[e].toInt() == c) {
-                        val rawW = wRaw[e - start]
-                        val wAdj1 = if (count >= 2 && auxChar[e] == primaryChar) {
-                            val floor1 = minOf(rawW, primaryFloor1)
-                            maxOf(rawW * AUX_FIRST_PRIMARY_DAMPEN, floor1)
+                        val ce = cEff[e - start]
+                        if (ce < bestRaw1) bestRaw1 = ce
+                        val hw = exp(-hingedAuxCost(ce))
+                        val wAdj1 = if (count >= 2 && hasPrimary && auxChar[e] == primaryChar) {
+                            val floor1 = minOf(hw, primaryFloor1)
+                            maxOf(hw * AUX_FIRST_PRIMARY_DAMPEN, floor1)
                         } else {
-                            rawW
+                            hw
                         }
                         if (wAdj1 > maxW1) maxW1 = wAdj1
-                        sumW1 += wAdj1
-                        sumRaw1 += rawW
+                        sumW1Sq += wAdj1 * wAdj1
                         val sc = auxScoreCost[e]
                         if (sc < bestC) {
                             bestC = sc
@@ -298,10 +684,9 @@ class GlideModel private constructor(
                         }
                         e++
                     }
-                    val eff = AUX_FIRST_TOP_WEIGHT * maxW1 + (1.0 - AUX_FIRST_TOP_WEIGHT) * sumW1
-                    val w1 = eff.pow(AUX_FIRST_FLATTEN_POWER)
+                    val w1 = AUX_FIRST_MAX_WEIGHT * maxW1 + AUX_FIRST_L2_WEIGHT * sqrt(sumW1Sq)
                     firstW1Buf[distinctCount] = w1
-                    firstSumRaw1Buf[distinctCount] = sumRaw1
+                    firstBestRaw1Buf[distinctCount] = bestRaw1
                     firstBestBuf[distinctCount] = bestE
                     firstEntryStartBuf[distinctCount] = runStart
                     sumFirstW1 += w1
@@ -315,10 +700,9 @@ class GlideModel private constructor(
                     tmpFirstBest[idx] = bestE
                     tmpFirstEntryStart[idx] = firstEntryStartBuf[k]
                     tmpFirstCost[idx] = if (p > 0.0) {
-                        val sumRaw1 = firstSumRaw1Buf[k]
-                        val rawFirstCost = if (sumRaw1 > 0.0) (-ln(sumRaw1)).toFloat() else auxCost(bestE)
+                        val bestRaw1 = firstBestRaw1Buf[k]
                         (-ln(p) * AUX_FIRST_COST_SCALE).toFloat().coerceAtLeast(0f) +
-                            maxOf(0f, rawFirstCost - AUX_FIRST_RARE_THRESHOLD) * AUX_FIRST_RARE_SLOPE
+                            maxOf(0f, bestRaw1 - AUX_FIRST_RARE_THRESHOLD) * AUX_FIRST_RARE_SLOPE
                     } else {
                         auxScoreCost[bestE]
                     }
@@ -327,7 +711,7 @@ class GlideModel private constructor(
             auxFirstOffset[s + 1] = firstTotal
 
             var hSize = 0
-            if (primaryChar != '\u0000') {
+            if (hasPrimary) {
                 tempChars[0] = primaryChar
                 tempCosts[0] = 0f
                 hSize = 1
@@ -754,6 +1138,159 @@ class GlideModel private constructor(
     /** Relative prior cost penalties (>= 0) corresponding to [topHomophones] */
     internal fun topHomophoneCosts(syllable: Int): FloatArray = homophoneCosts[syllable]
 
+    /**
+     * Context ID (`0 until contextCount`, or `-1` if none) for the 1-character word of the best
+     * (lowest calibrated cost) auxiliary entry under [syllable] matching [first] (and [second] if `>= 0`).
+     */
+    internal fun auxEntryContext(syllable: Int, first: Int, second: Int = -1): Int {
+        val e = bestAuxEntry(syllable, first, second)
+        return if (e >= 0) auxEntryCtx[e] else -1
+    }
+
+    /**
+     * True iff the best auxiliary entry under [syllable] matching [first] (and [second] if `>= 0`)
+     * has the same character as the primary 1-character word of [syllable].
+     */
+    internal fun isPrimaryAuxEntry(syllable: Int, first: Int, second: Int = -1): Boolean {
+        val e = bestAuxEntry(syllable, first, second)
+        return e >= 0 && syllableHasPrimary[syllable] && auxChar[e] == syllablePrimaryChar[syllable]
+    }
+
+    private fun bestAuxEntry(syllable: Int, first: Int, second: Int): Int {
+        if (syllable !in 0 until syllableCount || first !in 0 until LETTERS || second < -1 || second >= LETTERS) {
+            return -1
+        }
+        if (second < 0) return auxFirstBest(syllable, first)
+        val start = auxFirstRangeStart(syllable, first)
+        if (start < 0) return -1
+        val end = auxStart[syllable + 1]
+        val b1 = first.toByte()
+        val b2 = second.toByte()
+        var bestE = -1
+        var bestC = Float.POSITIVE_INFINITY
+        var e = start
+        while (e < end && auxFirst[e] == b1) {
+            if (auxSecond[e] == b2) {
+                val c = auxScoreCost[e]
+                if (bestE < 0 || c < bestC) {
+                    bestC = c
+                    bestE = e
+                }
+            }
+            e++
+        }
+        return bestE
+    }
+
+    /**
+     * Zero-String-alloc lexical compound lookup in the Wanxiang trie and v3 secondary homophones
+     * across suffix lengths `1..2` of [prevText] concatenated with [nextWord] (total length `2..4` chars).
+     *
+     * @return minimum compound word cost in nats, or [Float.NaN] if no lexical compound exists.
+     */
+    internal fun findCompoundCost(prevText: String, nextWord: String): Float {
+        if (prevText.isEmpty() || nextWord.isEmpty() || nextWord.length > 3 || charSylPacked.isEmpty()) {
+            return Float.NaN
+        }
+        var best = Float.NaN
+        val maxPLen = minOf(2, prevText.length, MAX_COMPOUND_CHARS - nextWord.length)
+        for (pLen in maxPLen downTo 1) {
+            val totalChars = pLen + nextWord.length
+            val pStart = prevText.length - pLen
+            best = searchCompound(prevText, pStart, pLen, nextWord, totalChars, 0, 0, best)
+        }
+        return best
+    }
+
+    private fun lookupCharSyllables(ch: Char): Long {
+        if (charSylPacked.isEmpty()) return 0L
+        val mask = charSylPacked.size - 1
+        var slot = charHash(ch, mask)
+        while (true) {
+            val packed = charSylPacked[slot]
+            if (packed == 0L) return 0L
+            if (charSylKeys[slot] == ch) return packed
+            slot = (slot + 1) and mask
+        }
+    }
+
+    private fun searchCompound(
+        prevText: String,
+        pStart: Int,
+        pLen: Int,
+        nextWord: String,
+        totalChars: Int,
+        idx: Int,
+        node: Int,
+        bestSoFar: Float
+    ): Float {
+        var best = bestSoFar
+        if (idx == totalChars) {
+            if (!isWord(node)) return best
+            val wCost = wordCost(node)
+            if (!best.isNaN() && wCost >= best) return best
+            val wIdx = wordIndex(node)
+            val tLen = textLength[wIdx].toInt() and 0xff
+            if (tLen == totalChars && matchesCompound(textPool, wordStart(wIdx), prevText, pStart, pLen, nextWord)) {
+                return wCost
+            }
+            if (hasWordHomophones) {
+                val hit = Arrays.binarySearch(homNode, node)
+                if (hit >= 0) {
+                    var lo = hit
+                    while (lo > 0 && homNode[lo - 1] == node) lo--
+                    var hi = hit + 1
+                    while (hi < homNode.size && homNode[hi] == node) hi++
+                    var hPos = homStart(lo)
+                    for (h in lo until hi) {
+                        val hLen = homLen[h].toInt() and 0xff
+                        if (hLen == totalChars) {
+                            val hCost = wCost + (homDelta[h].toInt() and 0xff) * costUnit
+                            if ((best.isNaN() || hCost < best) &&
+                                matchesCompound(homText, hPos, prevText, pStart, pLen, nextWord)
+                            ) {
+                                best = hCost
+                            }
+                        }
+                        hPos += hLen
+                    }
+                }
+            }
+            return best
+        }
+        if (!best.isNaN() && minChildPrefixCost(node) >= best) return best
+        val ch = if (idx < pLen) prevText[pStart + idx] else nextWord[idx - pLen]
+        val packed = lookupCharSyllables(ch)
+        if (packed == 0L) return best
+        val count = (packed ushr 60).toInt()
+        for (k in 0 until count) {
+            val syl = ((packed ushr (10 * k)) and 0x3ffL).toInt()
+            val code = syllableCodes[syl]
+            val nextNode = syllableNode(code / LETTERS, code % LETTERS, node)
+            if (nextNode >= 0) {
+                best = searchCompound(prevText, pStart, pLen, nextWord, totalChars, idx + 1, nextNode, best)
+            }
+        }
+        return best
+    }
+
+    private fun matchesCompound(
+        pool: CharArray,
+        poolStart: Int,
+        prevText: String,
+        pStart: Int,
+        pLen: Int,
+        nextWord: String
+    ): Boolean {
+        for (i in 0 until pLen) {
+            if (pool[poolStart + i] != prevText[pStart + i]) return false
+        }
+        for (i in nextWord.indices) {
+            if (pool[poolStart + pLen + i] != nextWord[i]) return false
+        }
+        return true
+    }
+
     companion object {
         internal const val LETTERS = 26
 
@@ -766,16 +1303,31 @@ class GlideModel private constructor(
         private const val NO_WORD: Byte = -1
 
         private const val MAX_CONTEXT_CHARACTERS = 4
+        private const val MAX_COMPOUND_CHARS = 4
+        private const val CHAR_SYL_TABLE_SIZE = 16384
+        private const val MAX_PACKED_SYLLABLES_PER_CHAR = 6
+        private const val COMPOUND_POLYPHONE_MAX_COST = 10.5f
 
-        private const val AUX_FLATTEN_POWER = 0.88
+        private const val LEXICON_CALIBRATION_MIN_WORDS = 10_000
+        private const val AUX_LEX_SMOOTH = 5e-7
+        private const val AUX_LEX_BLEND = 0.38
+        private const val AUX_LEX_CLAMP_LO = -0.38
+        private const val AUX_LEX_CLAMP_HI = 0.85
+        private const val AUX_LEX_TAPER_MASS = 2e-5
+        private const val AUX_LEX_FUNC_DOM_SHARE = 0.82
+        private const val AUX_LEX_ZERO_FUNC_FLOOR = 5.05f
+
+        private const val AUX_HINGE_THRESHOLD = 3.75f
+        private const val AUX_HINGE_LOW_SLOPE = 0.88
+        private const val AUX_HINGE_HIGH_SLOPE = 1.30
         private const val AUX_PRIMARY_DAMPEN = 0.78
         private const val AUX_PRIMARY_MIN_RATIO = 0.95
         private const val AUX_TWO_RARE_THRESHOLD = 4.30f
         private const val AUX_TWO_RARE_SLOPE = 0.75f
         private const val AUX_FIRST_PRIMARY_DAMPEN = 0.65
         private const val AUX_FIRST_PRIMARY_MIN_RATIO = 0.90
-        private const val AUX_FIRST_TOP_WEIGHT = 0.75
-        private const val AUX_FIRST_FLATTEN_POWER = 0.85
+        private const val AUX_FIRST_MAX_WEIGHT = 0.82
+        private const val AUX_FIRST_L2_WEIGHT = 0.18
         private const val AUX_FIRST_COST_SCALE = 0.92
         private const val AUX_FIRST_RARE_THRESHOLD = 3.95f
         private const val AUX_FIRST_RARE_SLOPE = 1.10f
@@ -783,8 +1335,33 @@ class GlideModel private constructor(
         private const val MAX_HOMOPHONES = 5
         private const val HOMOPHONE_COST_SCALE = 1.4f
         private const val MAX_HOMOPHONE_DELTA = 3.0f
+        private val EMPTY_BYTES = ByteArray(0)
         private val EMPTY_CHARS = CharArray(0)
+        private val EMPTY_INTS = IntArray(0)
         private val EMPTY_FLOATS = FloatArray(0)
+        private val EMPTY_DOUBLES = DoubleArray(0)
+
+        private fun hingedAuxCost(c: Float): Double =
+            if (c <= AUX_HINGE_THRESHOLD) {
+                AUX_HINGE_LOW_SLOPE * c.toDouble()
+            } else {
+                AUX_HINGE_LOW_SLOPE * AUX_HINGE_THRESHOLD + AUX_HINGE_HIGH_SLOPE * (c - AUX_HINGE_THRESHOLD).toDouble()
+            }
+
+        private fun charHash(ch: Char, mask: Int): Int {
+            val h = ch.code * -0x61c88647
+            return (h xor (h ushr 16)) and mask
+        }
+
+        private fun sylCharHash(key: Int, mask: Int): Int {
+            val h = key * -0x61c88647
+            return (h xor (h ushr 16)) and mask
+        }
+
+        private fun nextPowerOfTwo(v: Int): Int {
+            val highest = Integer.highestOneBit((v - 1).coerceAtLeast(1))
+            return highest shl 1
+        }
 
         /** Distance of the entries in the tables that find the text of a word */
         private const val BLOCK = 64

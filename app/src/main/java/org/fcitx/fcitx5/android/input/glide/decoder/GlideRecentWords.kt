@@ -61,14 +61,16 @@ class GlideRecentWords {
         -ln((PRIOR * next * exp(-cost) + (weights[keys] ?: 0f)) / (PRIOR * next + total))
 
     /**
-     * Like [cost], with auxiliary-code support: if [keys] was observed directly, uses its full weight;
-     * otherwise blends [AUX_BASE_BLEND] of [baseKeys]'s weight so recently typed base words give a mild
-     * boost without overwhelming exact auxiliary hits.
+     * Like [cost], with auxiliary-code support: if [keys] was observed directly, uses at least its full weight
+     * and never returns a positive penalty above [wordCost]; otherwise blends [AUX_BASE_BLEND] of [baseKeys]'s
+     * weight so recently typed base words give a mild boost without overwhelming exact auxiliary hits.
      */
     internal fun costWithAux(keys: String, baseKeys: String, wordCost: Float): Float {
-        val weight = weights[keys]
-            ?: if (baseKeys.isNotEmpty()) (weights[baseKeys] ?: 0f) * AUX_BASE_BLEND else 0f
-        return -ln((PRIOR * next * exp(-wordCost) + weight) / (PRIOR * next + total))
+        val exact = weights[keys]
+        val baseBlend = if (baseKeys.isNotEmpty()) (weights[baseKeys] ?: 0f) * AUX_BASE_BLEND else 0f
+        val weight = if (exact != null) maxOf(exact, baseBlend) else baseBlend
+        val raw = -ln((PRIOR * next * exp(-wordCost) + weight) / (PRIOR * next + total))
+        return if (exact != null && raw > wordCost) wordCost else raw
     }
 
     /** The same for several words that were found in one trace: they may also have been accepted as a whole */

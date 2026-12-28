@@ -77,6 +77,11 @@ class GlideProfile {
 
     internal val pull get() = farPull.value
 
+    /** Blended thumb pull starting from [GlideParameters.DEFAULT_THUMB_PULL] before [farPull] accumulates observations */
+    internal val effectiveThumbPull: Float
+        get() = (GlideParameters.DEFAULT_THUMB_PULL * COLD_THUMB_PULL_PRIOR + farPull.value * farPull.weight) /
+                (COLD_THUMB_PULL_PRIOR + farPull.weight)
+
     /** ln of the size of the errors compared with an average person */
     internal val lnScale get() = (ln(variance.value) / 2).coerceIn(-MAX_LN_SCALE, MAX_LN_SCALE)
 
@@ -105,7 +110,8 @@ class GlideProfile {
             if (letter !in 0 until GlideModel.LETTERS) return
             letters[i] = letter.toByte()
         }
-        if (!trace.load(path, layout, thumb, pull)) return
+        val activePull = if (thumb != null) effectiveThumbPull else 0f
+        if (!trace.load(path, layout, thumb, activePull)) return
         // use the same parameter set as decoding so thumb traces don't inflate variance against finger parameters
         val activeMatcher = if (thumb != null) thumbMatcher else matcher
         activeMatcher.load(trace, this)
@@ -123,6 +129,10 @@ class GlideProfile {
             }
             var dx = trace.x[activeMatcher.point(k)] - trace.keyX[letter] - trace.reach.shiftX[letter]
             var dy = trace.y[activeMatcher.point(k)] - trace.keyY[letter] - trace.reach.shiftY[letter]
+            if (role == MIDDLE) {
+                dx -= activeMatcher.cornerShiftX(k)
+                dy -= activeMatcher.cornerShiftY(k)
+            }
             learnPull(activeMatcher, k, dx, dy, weight)
             if (role != MIDDLE) {
                 val along = if (role == START) alongStart else alongEnd
@@ -148,7 +158,7 @@ class GlideProfile {
         if (count < Int.MAX_VALUE) count++
     }
 
-    /** @param dx distance of the finger from the place where it was expected with the current [pull] */
+    /** @param dx distance of the finger from the place where it was expected with the current [effectiveThumbPull] */
     private fun learnPull(activeMatcher: GlideMatcher, k: Int, dx: Float, dy: Float, weight: Float) {
         val letter = activeMatcher.key(k)
         val x = trace.reach.pullX[letter]
@@ -166,7 +176,7 @@ class GlideProfile {
         if (evidence < MIN_PULL * MIN_PULL) return
         val ex = dx - offsetX(role, letter) - along * ux
         val ey = dy - offsetY(role, letter) - along * uy
-        farPull.add(pull + (visibleX * ex + visibleY * ey) / evidence, weight * evidence)
+        farPull.add(effectiveThumbPull + (visibleX * ex + visibleY * ey) / evidence, weight * evidence)
     }
 
     private fun averages() = listOf(*roleX, *roleY, *keyX, *keyY, variance, alongStart, alongEnd)
@@ -204,6 +214,7 @@ class GlideProfile {
         // here an observation counts as the square of the shift by a pull of 1, in key widths
         private const val PULL_PRIOR = 3.5f
         private const val PULL_MEMORY = 250f
+        private const val COLD_THUMB_PULL_PRIOR = 2.0f
         private const val VARIANCE_PRIOR = 40f
         private const val VARIANCE_MEMORY = 100f
 

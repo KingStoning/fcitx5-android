@@ -4,7 +4,9 @@
  */
 package org.fcitx.fcitx5.android.input.glide.decoder
 
+import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -17,7 +19,8 @@ class GlideDecoder internal constructor(
     private val model: GlideModel,
     private val grammar: GlideGrammar?,
     var profile: GlideProfile?,
-    private val parameters: GlideParameters
+    private val parameters: GlideParameters,
+    private val reranker: GlideNeuralReranker? = GlideNeuralReranker.defaultInstance
 ) : GlideEngine {
 
     constructor(model: GlideModel, grammar: GlideGrammar? = null, profile: GlideProfile? = null) :
@@ -36,12 +39,26 @@ class GlideDecoder internal constructor(
     private val thumbMatcher by lazy { GlideMatcher(GlideParameters.forThumb()) }
     private val letters = ByteArray(GlideSearch.MAX_LETTERS)
     private val costs = FloatArray(GlideSearch.MAX_RESULTS)
+    private val shapeBuf = FloatArray(GlideSearch.MAX_RESULTS)
+    private val restBuf = FloatArray(GlideSearch.MAX_RESULTS)
+    private val gramBuf = FloatArray(GlideSearch.MAX_RESULTS)
+    private val bridgeBuf = FloatArray(GlideSearch.MAX_RESULTS)
+    private val keyLenBuf = IntArray(GlideSearch.MAX_RESULTS)
+    private val rerankPool = IntArray(GlideSearch.MAX_RESULTS)
+    private val rerankBaseCosts = FloatArray(GlideNeuralReranker.MAX_RERANK_CANDIDATES)
+    private val rerankStatsBuf = IntArray(7)
+    private val featBuf = FloatArray(GlideNeuralReranker.FEATURE_DIM)
+    private val rerankScratch = FloatArray(
+        max(GlideNeuralReranker.FEATURE_DIM, reranker?.scratchSize ?: GlideNeuralReranker.FEATURE_DIM)
+    )
+    private val baseKeyBuilder = StringBuilder(GlideSearch.MAX_LETTERS)
 
     private val cachedCandidate = IntArray(MAX_GRAMMAR_RESULTS)
     private val cachedWords = arrayOfNulls<List<String>>(MAX_GRAMMAR_RESULTS)
     private val cachedWordKeys = arrayOfNulls<List<String>>(MAX_GRAMMAR_RESULTS)
     private var cachedWordsCount = 0
 
+    private val p1AuxSyls = IntArray(MAX_GRAMMAR_RESULTS)
     private val p1Word = arrayOfNulls<String>(MAX_GRAMMAR_RESULTS)
     private val p1Syl = IntArray(MAX_GRAMMAR_RESULTS)
     private val p1Score = FloatArray(MAX_GRAMMAR_RESULTS)
@@ -59,7 +76,8 @@ class GlideDecoder internal constructor(
         context: GlideContext,
         maxResults: Int
     ): List<GlideResult> {
-        if (maxResults <= 0 || !trace.load(path, layout, thumb, profile?.pull ?: 0f)) return emptyList()
+        val pull = if (thumb == null) 0f else profile?.effectiveThumbPull ?: GlideParameters.DEFAULT_THUMB_PULL
+        if (maxResults <= 0 || !trace.load(path, layout, thumb, pull)) return emptyList()
         anchors.load(trace, profile)
         search.run(anchors, context, profile)
         // a syllable that was started before the trace is not a word that can be found there
@@ -68,6 +86,9 @@ class GlideDecoder internal constructor(
         if (candidates.isEmpty()) return emptyList()
         cachedWordsCount = 0
         if (grammar != null) addGrammarCosts(grammar, candidates, context.previousText)
+        if (reranker != null && reranker.isActive && model.wordCount >= MIN_RERANK_LEXICON_WORDS) {
+            applyNeuralReranker(reranker, candidates, context)
+        }
 
         val ranking = candidates.sortedBy { costs[it] }
         val best = costs[ranking[0]]
@@ -94,10 +115,14 @@ class GlideDecoder internal constructor(
             for (word in words) {
                 val hasAux = word.any { it in 'A'..'Z' }
                 if (hasAux) {
-                    val baseKeys = word.filter { it in 'a'..'z' }
-                    val node = model.find(baseKeys)
-                    val wordCost = if (node >= 0) model.wordCost(node) else 0f
-                    cost += recent.costWithAux(word, baseKeys, wordCost) - wordCost
+                    baseKeyBuilder.setLength(0)
+                    for (idx in 0 until word.length) {
+                        val ch = word[idx]
+                        if (ch in 'a'..'z') baseKeyBuilder.append(ch)
+                    }
+                    val baseKeys = baseKeyBuilder.toString()
+                    val effectiveWordCost = effectiveWordKeyCost(word, MULTI_SYL_AUX_RECENT_FLOOR, 0f)
+                    cost += recent.costWithAux(word, baseKeys, effectiveWordCost) - effectiveWordCost
                 } else {
                     val node = model.find(word)
                     val wordCost = if (node >= 0) model.wordCost(node) else 0f
@@ -109,6 +134,58 @@ class GlideDecoder internal constructor(
             search.resultCost[i] += change
             search.resultLanguage[i] += change
         }
+    }
+
+    private fun twoAuxScoreCost(syl: Int, aux1: Int, aux2: Int): Float {
+        val start = model.auxFirstRangeStart(syl, aux1)
+        if (start < 0) return 0f
+        val end = model.auxStart[syl + 1]
+        val b1 = aux1.toByte()
+        val b2 = aux2.toByte()
+        var best = Float.POSITIVE_INFINITY
+        for (entry in start until end) {
+            if (model.auxFirst[entry] != b1) break
+            if (model.auxSecond[entry] == b2) {
+                val c = model.auxScoreCost(entry)
+                if (c < best) best = c
+            }
+        }
+        return if (best.isFinite()) best else 0f
+    }
+
+    private fun effectiveWordKeyCost(wordKey: String, multiAuxFloor: Float, fallback: Float): Float {
+        var node = 0
+        var baseLen = 0
+        var firstLower = -1
+        var secondLower = -1
+        var aux1 = -1
+        var aux2 = -1
+        for (idx in 0 until wordKey.length) {
+            val ch = wordKey[idx]
+            if (ch in 'a'..'z') {
+                val c = ch - 'a'
+                if (baseLen == 0) firstLower = c
+                else if (baseLen == 1) secondLower = c
+                baseLen++
+                if (node >= 0) node = model.child(node, c)
+            } else if (ch in 'A'..'Z') {
+                val a = ch - 'A'
+                if (aux1 < 0) aux1 = a
+                else if (aux2 < 0) aux2 = a
+            }
+        }
+        val validWord = node >= 0 && model.isWord(node)
+        val baseCost = if (validWord) model.wordCost(node) else fallback
+        if (aux1 < 0) return baseCost
+        if (baseLen == 2) {
+            val syl = model.syllable(firstLower, secondLower)
+            val auxDelta = if (syl >= 0) {
+                if (aux2 >= 0) twoAuxScoreCost(syl, aux1, aux2)
+                else model.auxFirstCost(syl, aux1).let { if (it.isFinite()) it else 0f }
+            } else 0f
+            return max(baseCost, baseCost + auxDelta)
+        }
+        return if (validWord) max(baseCost, multiAuxFloor) else fallback
     }
 
     /**
@@ -147,7 +224,13 @@ class GlideDecoder internal constructor(
             val shape = matcher.cost(letters, count)
             val beforeAux = if (search.resultHasAux[i]) search.lettersBeforeAux(i) else 0
             val auxMask = if (beforeAux != 0) search.auxMask(i) else 0
-            costs[i] = shape + matcher.restCost(letters, count, beforeAux, auxMask) +
+            val rest = matcher.restCost(letters, count, beforeAux, auxMask)
+            keyLenBuf[i] = count
+            shapeBuf[i] = shape
+            restBuf[i] = rest
+            gramBuf[i] = 0f
+            bridgeBuf[i] = 0f
+            costs[i] = shape + rest +
                     search.resultLanguage[i] * parameters.matchLanguageWeight / parameters.languageWeight
             shape < Float.MAX_VALUE
         }
@@ -181,13 +264,41 @@ class GlideDecoder internal constructor(
 
         // Pass 1: score first word of top candidates against previousText while prepared context is cached
         if (previousText.isNotEmpty() && grammarCount > 0) {
+            var p1AuxSylCount = 0
+            for (rank in 0 until grammarCount) {
+                val words = cachedWords[rank]!!
+                if (words[0].length == 1) {
+                    val key0 = cachedWordKeys[rank]!![0]
+                    if (key0.length >= 3 && key0[0] in 'a'..'z' && key0[1] in 'a'..'z' && key0[2] in 'A'..'Z') {
+                        val s = model.syllable(key0[0] - 'a', key0[1] - 'a')
+                        if (s >= 0) {
+                            var seen = false
+                            for (k in 0 until p1AuxSylCount) {
+                                if (p1AuxSyls[k] == s) {
+                                    seen = true
+                                    break
+                                }
+                            }
+                            if (!seen) p1AuxSyls[p1AuxSylCount++] = s
+                        }
+                    }
+                }
+            }
             grammar.prepareContext(previousText)
             var p1Count = 0
             for (rank in 0 until grammarCount) {
                 val i = ranked[rank]
                 val w0 = cachedWords[rank]!![0]
                 val keys = cachedWordKeys[rank]
-                val syl0 = if (keys != null && w0.length == 1) pureSyllableOf(keys[0]) else -1
+                var syl0 = if (keys != null && w0.length == 1) pureSyllableOf(keys[0]) else -1
+                if (syl0 >= 0) {
+                    for (k in 0 until p1AuxSylCount) {
+                        if (p1AuxSyls[k] == syl0) {
+                            syl0 = -1
+                            break
+                        }
+                    }
+                }
                 var hit = -1
                 for (c in 0 until p1Count) {
                     if (p1Syl[c] == syl0 && p1Word[c] == w0) {
@@ -206,6 +317,13 @@ class GlideDecoder internal constructor(
                     }
                 }
                 costs[i] += score
+                gramBuf[i] += score
+                val bridge = compoundBridgeBonus(previousText, w0, syl0, rank, i)
+                if (bridge > 0f) {
+                    val applied = if (score >= parameters.grammarMissingCost) bridge else COMPOUND_GRAM_BLEND * bridge
+                    costs[i] -= applied
+                    bridgeBuf[i] = applied
+                }
             }
         }
 
@@ -259,6 +377,7 @@ class GlideDecoder internal constructor(
                         }
                     }
                     costs[i] += score
+                    gramBuf[i] += score
                 }
                 textBefore = (textBefore + word).takeLast(2 * GlideGrammar.MAX_CHARACTERS)
             }
@@ -269,7 +388,138 @@ class GlideDecoder internal constructor(
         for (rank in grammarCount until ranked.size) {
             val i = ranked[rank]
             val boundaries = search.wordCount(i) - if (hasPrev) 0 else 1
-            if (boundaries > 0) costs[i] += boundaries * parameters.grammarMissingCost
+            if (boundaries > 0) {
+                val pen = boundaries * parameters.grammarMissingCost
+                costs[i] += pen
+                gramBuf[i] += pen
+            }
+        }
+    }
+
+    internal fun compoundBridgeRawSaving(prevText: String, word: String, pureSyl: Int, key0: String): Float {
+        var bestCompCost = model.findCompoundCost(prevText, word)
+        if (pureSyl >= 0 && word.length == 1) {
+            val homs = model.topHomophones(pureSyl)
+            val homCosts = model.topHomophoneCosts(pureSyl)
+            val primaryChar = word[0]
+            val limit = min(homs.size, MAX_GRAMMAR_HOMOPHONES)
+            for (h in 0 until limit) {
+                val hc = homCosts[h]
+                if (hc > MAX_GRAMMAR_HOMOPHONE_DELTA) break
+                val ch = homs[h]
+                if (ch == primaryChar) continue
+                val c = model.findCompoundCost(prevText, ch.toString())
+                if (!c.isNaN()) {
+                    val cand = c + hc * HOMOPHONE_GRAMMAR_WEIGHT
+                    if (bestCompCost.isNaN() || cand < bestCompCost) bestCompCost = cand
+                }
+            }
+        }
+        if (bestCompCost.isNaN()) return 0f
+        var baseline = effectiveWordKeyCost(key0, MULTI_SYL_AUX_RECENT_FLOOR, COMPOUND_FALLBACK_WORD_COST) +
+                COMPOUND_BRIDGE_OFFSET
+        if (word.length == 1 && key0.length >= 3 && key0[2] in 'A'..'Z') {
+            baseline += parameters.compoundAuxRelief
+        }
+        return max(0f, baseline - bestCompCost)
+    }
+
+    private fun compoundBridgeBonus(prevText: String, word: String, pureSyl: Int, rank: Int, candidate: Int): Float {
+        val cachedKeys = cachedWordKeys[rank]
+        if (cachedKeys == null && pureSyl < 0) {
+            if (model.findCompoundCost(prevText, word).isNaN()) return 0f
+        }
+        val keys = cachedKeys ?: search.wordKeys(candidate).also { cachedWordKeys[rank] = it }
+        val saving = compoundBridgeRawSaving(prevText, word, pureSyl, keys[0])
+        if (saving <= 0f) return 0f
+        return (saving * parameters.compoundBridgeWeight).coerceIn(0f, parameters.compoundBridgeCap)
+    }
+
+    private fun applyNeuralReranker(
+        activeReranker: GlideNeuralReranker,
+        candidates: List<Int>,
+        context: GlideContext
+    ) {
+        val candCount = candidates.size
+        for (k in 0 until candCount) {
+            rerankPool[k] = candidates[k]
+        }
+        for (p in 1 until candCount) {
+            val idx = rerankPool[p]
+            val c = costs[idx]
+            var q = p - 1
+            while (q >= 0 && costs[rerankPool[q]] > c) {
+                rerankPool[q + 1] = rerankPool[q]
+                q--
+            }
+            rerankPool[q + 1] = idx
+        }
+
+        val poolSize = min(candCount, GlideNeuralReranker.MAX_RERANK_CANDIDATES)
+        if (poolSize <= 0) return
+
+        val top0 = rerankPool[0]
+        val bestLinearCost = costs[top0]
+        val bestShapeCost = shapeBuf[top0]
+        val bestKeyLen = keyLenBuf[top0]
+        var bestPureCost = Float.POSITIVE_INFINITY
+        var bestAuxCost = Float.POSITIVE_INFINITY
+        for (r in 0 until poolSize) {
+            val idx = rerankPool[r]
+            val c = costs[idx]
+            rerankBaseCosts[r] = c
+            if (search.resultHasAux[idx]) {
+                if (c < bestAuxCost) bestAuxCost = c
+            } else {
+                if (c < bestPureCost) bestPureCost = c
+            }
+        }
+
+        val prof = profile
+        val isThumb = thumb != null
+        val isAdapted = prof != null && (prof.count > 0 || abs(prof.auxCost) > 1e-4f)
+        val userAuxCost = prof?.auxCost ?: 0f
+        val hasPrevContext = context.previousText.isNotEmpty()
+        val traceLnSpeed = trace.lnSpeed
+        val langScale = parameters.matchLanguageWeight / parameters.languageWeight
+
+        for (r in 0 until poolSize) {
+            val idx = rerankPool[r]
+            val keyLen = keyLenBuf[idx]
+            search.analyzeResultStats(idx, keyLen, rerankStatsBuf)
+            GlideNeuralReranker.computeFeatures(
+                rankInPool = r,
+                poolSize = poolSize,
+                baseLinearCost = rerankBaseCosts[r],
+                bestLinearCost = bestLinearCost,
+                bestPureCost = bestPureCost,
+                bestAuxCost = bestAuxCost,
+                shapeCost = shapeBuf[idx],
+                bestShapeCost = bestShapeCost,
+                restCost = restBuf[idx],
+                searchLangCost = search.resultLanguage[idx] * langScale,
+                gramCost = gramBuf[idx],
+                compoundBridgeApplied = bridgeBuf[idx],
+                keyLen = keyLen,
+                bestKeyLen = bestKeyLen,
+                wordCount = search.wordCount(idx),
+                charLen = rerankStatsBuf[0],
+                hasAux = search.resultHasAux[idx],
+                aux1Count = rerankStatsBuf[1],
+                aux2Count = rerankStatsBuf[2],
+                auxAfterSylCount = rerankStatsBuf[3],
+                wordFinalAuxCount = rerankStatsBuf[4],
+                inlineAuxCount = rerankStatsBuf[5],
+                auxBeforeNextWordCount = rerankStatsBuf[6],
+                isThumb = isThumb,
+                isAdapted = isAdapted,
+                userAuxCost = userAuxCost,
+                hasPrevContext = hasPrevContext,
+                traceLnSpeed = traceLnSpeed,
+                out = featBuf,
+                offset = 0
+            )
+            costs[idx] += activeReranker.score(featBuf, rerankScratch, 0)
         }
     }
 
@@ -317,10 +567,15 @@ class GlideDecoder internal constructor(
         /** The grammar is only asked about the best results: it is a big file that may not be in memory */
         private const val MAX_GRAMMAR_RESULTS = 16
         private const val MIN_AUX_CANDIDATES = 8
+        private const val MIN_RERANK_LEXICON_WORDS = 10_000
         private const val P2_CACHE_SIZE = 128
         private const val P2_CACHE_MASK = P2_CACHE_SIZE - 1
         private const val MAX_GRAMMAR_HOMOPHONES = 3
         private const val MAX_GRAMMAR_HOMOPHONE_DELTA = 2.0f
         private const val HOMOPHONE_GRAMMAR_WEIGHT = 0.70f
+        private const val MULTI_SYL_AUX_RECENT_FLOOR = 7.5f
+        private const val COMPOUND_FALLBACK_WORD_COST = 7.5f
+        private const val COMPOUND_BRIDGE_OFFSET = 1.8f
+        private const val COMPOUND_GRAM_BLEND = 0.45f
     }
 }

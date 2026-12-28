@@ -5,10 +5,13 @@
 package org.fcitx.fcitx5.android.glide
 
 import org.fcitx.fcitx5.android.input.glide.GlideComposition
+import org.fcitx.fcitx5.android.input.glide.GlideTypingComponent
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideAux
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlideCompositionTest {
@@ -176,5 +179,109 @@ class GlideCompositionTest {
         assertEquals("xtXxi", composition.lastGlide?.keys)
         composition.onUndo("")
         assertContext("", null, "")
+    }
+
+    @Test
+    fun directLowercaseAuxTapThenGlide() {
+        // Glided "xt", tapped lowercase 'x' merged by Rime into "xtx", then glided "xi"
+        composition.onGlide("", result("xt"), "1")
+        assertContext("1", null, "xt")
+        composition.onLetter("1", 'x', "2", mergedIntoPreviousSyllable = true)
+        assertNull(composition.lastGlide)
+        assertContext("2", null, "xt")
+        composition.onGlide("2", result("xi"), "3")
+        assertContext("3", null, "xi")
+        assertEquals("xi", composition.lastGlide?.keys)
+
+        // Up to 2 direct lowercase aux letters belong to "xt"; a 3rd letter starts a new syllable
+        composition.onGlide("", result("xt"), "10")
+        composition.onLetter("10", 'x', "11", mergedIntoPreviousSyllable = true)
+        assertContext("11", null, "xt")
+        composition.onLetter("11", 'z', "12", mergedIntoPreviousSyllable = true)
+        assertContext("12", null, "xt")
+        composition.onLetter("12", 'x', "13", mergedIntoPreviousSyllable = true)
+        assertContext("13", 'x', "xt")
+
+        // When the glide already included 2 trailing aux letters ("xtXZ"), a subsequent lowercase tap starts a new syllable
+        composition.onGlide("", result("xtXZ"), "20")
+        assertContext("20", null, "xt")
+        composition.onLetter("20", 'x', "21", mergedIntoPreviousSyllable = true)
+        assertContext("21", 'x', "xt")
+    }
+
+    @Test
+    fun slashAuxModeThenGlide() {
+        // 1-letter slash aux: glided "xt" + '/' + 'x' + glided "xi"
+        composition.onGlide("", result("xt"), "1")
+        composition.onLetter("1", '/', "2")
+        assertContext("2", null, "xt")
+        composition.onLetter("2", 'x', "3")
+        assertContext("3", null, "xt")
+        composition.onGlide("3", result("xi"), "4")
+        assertContext("4", null, "xi")
+
+        // 2-letter slash aux: glided "ni" + '/' + 'r' + 'x', then manual 'h' + 'c'
+        composition.onGlide("", result("ni"), "10")
+        composition.onLetter("10", '/', "11")
+        assertContext("11", null, "ni")
+        composition.onLetter("11", 'r', "12")
+        assertContext("12", null, "ni")
+        composition.onLetter("12", 'x', "13")
+        assertContext("13", null, "ni")
+        composition.onLetter("13", 'h', "14")
+        assertContext("14", 'h', "ni")
+        composition.onLetter("14", 'c', "15")
+        assertContext("15", null, "hc")
+
+        // If Rime explicitly splits a 2nd letter after 1-letter slash aux ("xt/x w"), it opens a new syllable
+        composition.onGlide("", result("xt"), "20")
+        composition.onLetter("20", '/', "21")
+        composition.onLetter("21", 'x', "22")
+        composition.onLetter("22", 'w', "23", openedNewSyllable = true)
+        assertContext("23", 'w', "xt")
+    }
+
+    @Test
+    fun preeditDelimiterClassification() {
+        // Merged as direct aux (no new syllable delimiter in preedit)
+        assertEquals(
+            true to false,
+            GlideTypingComponent.classifyManualLetterInPreedit("xt", "xtx", GlideAux.Direct, "1", "2")
+        )
+        assertEquals(
+            true to false,
+            GlideTypingComponent.classifyManualLetterInPreedit("学", "学x", GlideAux.Direct, "1", "2")
+        )
+        assertEquals(
+            true to false,
+            GlideTypingComponent.classifyManualLetterInPreedit("xué", "xué", GlideAux.Direct, "1", "2")
+        )
+
+        // Opened a new 1-letter trailing syllable segment in preedit
+        assertEquals(
+            false to true,
+            GlideTypingComponent.classifyManualLetterInPreedit("xt", "xt x", GlideAux.Direct, "1", "2")
+        )
+        assertEquals(
+            false to true,
+            GlideTypingComponent.classifyManualLetterInPreedit("学", "学 x", GlideAux.Direct, "1", "2")
+        )
+        assertEquals(
+            false to true,
+            GlideTypingComponent.classifyManualLetterInPreedit("xt", "xt'x", GlideAux.Direct, "1", "2")
+        )
+        assertEquals(
+            false to true,
+            GlideTypingComponent.classifyManualLetterInPreedit("jin tian", "jintian x", GlideAux.Direct, "1", "2")
+        )
+
+        // Never merges as direct aux when GlideAux.Off
+        assertFalse(
+            GlideTypingComponent.classifyManualLetterInPreedit("xt", "xtx", GlideAux.Off, "1", "2").first
+        )
+        // Ignored key (signature & preedit unchanged) does not set bogus pendingInitial
+        assertTrue(
+            GlideTypingComponent.classifyManualLetterInPreedit("xt", "xt", GlideAux.Direct, "1", "1").first
+        )
     }
 }

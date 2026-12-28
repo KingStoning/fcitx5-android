@@ -58,7 +58,7 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
 
     fun load(trace: GlideTrace, profile: GlideProfile?) {
         this.profile = profile
-        invDyScale = if (trace.aspectY > 1.55f) 1f / (1f + (trace.aspectY - 1.55f) * 0.55f) else 1f
+        invDyScale = if (trace.aspectY > 1.55f) 1f / (1f + (trace.aspectY - 1.55f) * 0.8f) else 1f
         letters = 0
         startLetters = 0
         used = 0
@@ -83,7 +83,7 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
             )
             stayAgain[slot] = parameters.stayCost - parameters.roundEvidence(
                 max(trace.turnedAround(p), trace.turned(p, trace.nearUntil[p]))
-            )
+            ) - parameters.secondDwellEvidence(trace, p, normalDwell)
             if (slotInKey < SLOTS - 1 && trace.circleAt(p) < 0) {
                 val rest = trace.restNear(p)
                 if (slotInKey == 0) {
@@ -115,7 +115,8 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
 
     private fun squareDistance(trace: GlideTrace, letter: Int, role: Int, i: Int): Float {
         val dx = trace.x[i] - trace.keyX[letter] - (profile?.offsetX(role, letter) ?: 0f) - trace.reach.shiftX[letter]
-        val dy = (trace.y[i] - trace.keyY[letter] - (profile?.offsetY(role, letter) ?: 0f) - trace.reach.shiftY[letter]) *
+        val dy = (trace.y[i] - trace.keyY[letter] -
+                (profile?.offsetY(role, letter) ?: GlideParameters.TOUCH_OFFSET) - trace.reach.shiftY[letter]) *
                 invDyScale
         return dx * dx + dy * dy
     }
@@ -126,14 +127,21 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
 
     private fun findAnchors(trace: GlideTrace, letter: Int) {
         val last = trace.size - 1
+        val px = trace.reach.pullX[letter]
+        val py = trace.reach.pullY[letter]
+        val pullMag = if (px != 0f || py != 0f) sqrt(px * px + py * py) else 0f
+        val pullSigma = parameters.pullPriorSigma * pullMag
+        val pullMargin = min(MAX_PULL_MARGIN, PULL_MARGIN_SCALE * pullMag)
+        val maxEndDist = MAX_END_DISTANCE + pullMargin
+        val maxDist = MAX_DISTANCE + pullMargin
         val start = squareDistance(trace, letter, GlideProfile.START, 0)
-        if (start < MAX_END_DISTANCE * MAX_END_DISTANCE) {
+        if (start < maxEndDist * maxEndDist) {
             startLetters = startLetters or (1 shl letter)
-            add(letter, 0, 0, distanceCost(start, parameters.startSigma))
+            add(letter, 0, 0, distanceCost(start, parameters.startSigma + pullSigma))
         }
         val end = squareDistance(trace, letter, GlideProfile.END, last)
-        if (end < MAX_END_DISTANCE * MAX_END_DISTANCE) {
-            add(letter, SLOTS - 1, last, distanceCost(end, parameters.endSigma))
+        if (end < maxEndDist * maxEndDist) {
+            add(letter, SLOTS - 1, last, distanceCost(end, parameters.endSigma + pullSigma))
         }
         // local minima, separated by places that are clearly further away
         var slot = 1
@@ -146,18 +154,20 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
                 best = i
                 bestSquare = square
             } else if (bestSquare < Float.MAX_VALUE && sqrt(square) > sqrt(bestSquare) + PROMINENCE) {
-                slot = addBetween(trace, letter, slot, best, bestSquare)
+                slot = addBetween(trace, letter, slot, best, bestSquare, maxDist, pullSigma)
                 bestSquare = Float.MAX_VALUE
                 highest = square
             } else if (bestSquare == Float.MAX_VALUE) {
                 highest = max(highest, square)
             }
         }
-        if (bestSquare < Float.MAX_VALUE) addBetween(trace, letter, slot, best, bestSquare)
+        if (bestSquare < Float.MAX_VALUE) addBetween(trace, letter, slot, best, bestSquare, maxDist, pullSigma)
     }
 
-    private fun addBetween(trace: GlideTrace, letter: Int, slot: Int, i: Int, square: Float): Int {
-        if (square >= MAX_DISTANCE * MAX_DISTANCE) return slot
+    private fun addBetween(
+        trace: GlideTrace, letter: Int, slot: Int, i: Int, square: Float, maxDist: Float, pullSigma: Float
+    ): Int {
+        if (square >= maxDist * maxDist) return slot
         var turn = 0f
         var slowdown = 0f
         for (j in max(i - EVIDENCE_REACH, 0)..min(i + EVIDENCE_REACH, trace.size - 1)) {
@@ -165,7 +175,7 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
             slowdown = max(slowdown, trace.slowdown[j])
         }
         val evidence = min(turn / CLEAR_TURN + slowdown, 1f)
-        val cost = distanceCost(square, parameters.viaSigma) + parameters.passCost * (1 - evidence)
+        val cost = distanceCost(square, parameters.viaSigma + pullSigma) + parameters.passCost * (1 - evidence)
         if (slot < SLOTS - 1) {
             add(letter, slot, i, cost)
             return slot + 1
@@ -285,6 +295,8 @@ internal class GlideAnchors(private val parameters: GlideParameters) {
         private const val MAX_DISTANCE = 1.6f
         private const val MAX_END_DISTANCE = 2.2f
         private const val PROMINENCE = 0.2f
+        private const val PULL_MARGIN_SCALE = 0.35f
+        private const val MAX_PULL_MARGIN = 0.65f
 
         /** Signs that a key was meant are looked for this many points around the anchor */
         private const val EVIDENCE_REACH = 2

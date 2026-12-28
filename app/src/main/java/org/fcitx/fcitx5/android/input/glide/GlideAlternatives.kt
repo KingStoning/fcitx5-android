@@ -22,22 +22,48 @@ object GlideAlternatives {
     fun choose(results: List<GlideResult>, maxCount: Int): List<GlideResult> {
         if (maxCount <= 0 || results.isEmpty()) return emptyList()
         val best = results[0]
-        // chips with the same text would look like a mistake, except keeping the top aux reading
-        // whose display text matches a non-aux best result (e.g. "niR" vs "ni" -> "你")
-        val seenNonAux = HashSet<String>()
-        val seenAux = HashSet<String>()
-        val different = results.filter {
-            if (it.hasAux) seenAux.add(it.text) else seenNonAux.add(it.text)
-        }.filterIndexed { index, r ->
-            index == 0 || r.text != best.text || (r.hasAux && !best.hasAux)
+        // Never emit two alternative chips with the same display text. Candidates whose text
+        // matches `best.text` are excluded except for at most one aux lock reading when `!best.hasAux`.
+        val seenTexts = HashSet<String>()
+        val candidates = ArrayList<GlideResult>()
+        for (i in 1 until results.size) {
+            val r = results[i]
+            if (r.text == best.text && (best.hasAux || !r.hasAux)) continue
+            if (seenTexts.add(r.text)) {
+                candidates += r
+            }
         }
-        val chosen = different.drop(1).filter { it.probability >= MIN_PROBABILITY }.take(maxCount)
-        if (best.hasAux || chosen.any { it.hasAux }) return chosen
-        val aux = different.drop(1).find { it.hasAux && it.probability >= MIN_AUX_PROBABILITY }
+        val likely = candidates.filter { it.probability >= MIN_PROBABILITY }
+        val distinctLikely = likely.filter { it.text != best.text }
+        val chosen = if (distinctLikely.size >= maxCount) {
+            distinctLikely.take(maxCount)
+        } else {
+            likely.take(maxCount)
+        }
+        if (best.hasAux || chosen.any { it.hasAux && it.text != best.text }) return chosen
+
+        // Prefer a distinct-text aux homophone (e.g. `viFdc` -> `指导` when best is `vidc` -> `知道`),
+        // never letting a same-text aux variant (`viUdc` -> `知道`) suppress or displace it.
+        val distinctAux = candidates.find {
+            it.hasAux && it.text != best.text && it.probability >= MIN_AUX_PROBABILITY
+        }
+        if (distinctAux != null) {
+            return when {
+                chosen.size < maxCount -> chosen + distinctAux
+                chosen.any { it.text == best.text } -> chosen.filter { it.text != best.text } + distinctAux
+                distinctAux.probability >= MIN_AUX_RATIO * chosen.last().probability ->
+                    chosen.dropLast(1) + distinctAux
+                else -> chosen
+            }
+        }
+
+        if (chosen.any { it.hasAux }) return chosen
+        val sameTextAux = candidates.find { it.hasAux && it.probability >= MIN_AUX_PROBABILITY }
             ?: return chosen
         return when {
-            chosen.size < maxCount -> chosen + aux
-            aux.probability >= MIN_AUX_RATIO * chosen.last().probability -> chosen.dropLast(1) + aux
+            chosen.size < maxCount -> chosen + sameTextAux
+            sameTextAux.probability >= MIN_AUX_RATIO * chosen.last().probability ->
+                chosen.dropLast(1) + sameTextAux
             else -> chosen
         }
     }

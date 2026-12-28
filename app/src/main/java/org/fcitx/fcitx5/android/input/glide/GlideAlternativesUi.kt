@@ -66,14 +66,19 @@ class GlideAlternativesUi(override val ctx: Context, private val theme: Theme) :
 
     /** shows as many of [texts] as possible in [maxWidth], but at least the first one */
     fun show(texts: List<String>, maxWidth: Int) {
-        var remaining = maxWidth
+        val minChipWidth = ctx.dp(MIN_CHIP_WIDTH_DP)
+        var remaining = if (maxWidth > 0) {
+            maxWidth
+        } else {
+            (fallbackBarWidth() * FALLBACK_MAX_WIDTH_PERCENT).toInt()
+        }
         var full = false
         chips.forEachIndexed { i, chip ->
             val text = texts.getOrNull(i)
             val available = remaining - 2 * margin
-            if (text != null && !full) {
+            if (text != null && !full && (i == 0 || available >= minChipWidth)) {
                 chip.text = text
-                chip.maxWidth = available
+                chip.maxWidth = maxOf(available, minChipWidth)
                 val width = chip.naturalWidth()
                 full = width > available && i > 0
                 remaining -= width + 2 * margin
@@ -85,6 +90,12 @@ class GlideAlternativesUi(override val ctx: Context, private val theme: Theme) :
         root.visibility = if (texts.isEmpty()) View.GONE else View.VISIBLE
     }
 
+    private fun fallbackBarWidth(): Int =
+        root.width.takeIf { it > 0 }
+            ?: generateSequence(root.parent as? View) { it.parent as? View }
+                .firstNotNullOfOrNull { it.width.takeIf { w -> w > 0 } }
+            ?: ctx.resources.displayMetrics.widthPixels
+
     private fun TextView.naturalWidth() =
         paint.measureText(text.toString()).toInt() + 1 + paddingLeft + paddingRight
 
@@ -94,5 +105,7 @@ class GlideAlternativesUi(override val ctx: Context, private val theme: Theme) :
 
     companion object {
         const val MAX_COUNT = 4
+        private const val MIN_CHIP_WIDTH_DP = 36
+        private const val FALLBACK_MAX_WIDTH_PERCENT = 0.55f
     }
 }

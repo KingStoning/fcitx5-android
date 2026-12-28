@@ -6,6 +6,7 @@ package org.fcitx.fcitx5.android.glide.decoder
 
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideDecoder
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideParameters
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideProfile
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideThumb
@@ -295,5 +296,28 @@ class GlideProfileTest {
         Assert.assertEquals(0.22f, highVariance.lnScale, 1e-4f)
         val lowVariance = GlideProfile.decode("1,50," + List(58) { "0,0" }.joinToString(",") + ",250,50000")
         Assert.assertEquals(-0.22f, lowVariance.lnScale, 1e-4f)
+    }
+
+    @Test
+    fun effectiveThumbPullBlendsColdStartWithoutAlteringEncodedPull() {
+        val profile = GlideProfile()
+        Assert.assertEquals(0f, profile.pull, 1e-6f)
+        Assert.assertEquals(GlideParameters.DEFAULT_THUMB_PULL, profile.effectiveThumbPull, 1e-6f)
+
+        val encoded = profile.encode()
+        val decoded = GlideProfile.decode(encoded)
+        Assert.assertEquals(0f, decoded.pull, 1e-6f)
+        Assert.assertEquals(GlideParameters.DEFAULT_THUMB_PULL, decoded.effectiveThumbPull, 1e-6f)
+
+        // Users whose thumb reaches far keys without shortfall converge effectiveThumbPull down toward 0
+        val learned = listOf("we", "se", "ws", "ez", "dw", "sz", "zd", "aw", "wa")
+        repeat(80) {
+            val keys = learned[it % learned.size]
+            profile.observe(TestFinger.draw(keys), layout, keys, true, 1f, TestFinger.rightThumb)
+        }
+        Assert.assertTrue("effective=${profile.effectiveThumbPull}", profile.effectiveThumbPull < 0.04f)
+        val roundTripped = GlideProfile.decode(profile.encode())
+        Assert.assertEquals(profile.pull, roundTripped.pull, 1e-4f)
+        Assert.assertEquals(profile.effectiveThumbPull, roundTripped.effectiveThumbPull, 1e-4f)
     }
 }

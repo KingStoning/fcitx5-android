@@ -106,4 +106,56 @@ class GlideRecentWordsTest {
         assertEquals(exactAux, recent.costWithAux("rtAB", "rt", 5f), 1e-6f)
         assertTrue(exactAux < blended)
     }
+
+    @Test
+    fun highCostAuxHomophonesReceiveStrongRecencyBoost() {
+        val auxLexicon = TestLexicon()
+            .word("de", "的", 3.5f)
+            .word("deke", "得可", 8.5f)
+            .aux("de", "aa", '的', 0.1f)
+            .aux("de", "ke", '德', 5.5f)
+            .word("xt", "学", 5.5f)
+            .word("xi", "习", 5.5f)
+            .word("xtxi", "学习", 5.5f)
+            .aux("xt", "xx", '学', 0.5f)
+            .build()
+        val rec = GlideRecentWords()
+        val dec = GlideDecoder(auxLexicon).also { it.recentWords = rec }
+        val ctx = GlideContext(GlideAux.Direct)
+
+        // 1-letter high-cost aux homophone (deK vs base de cost 3.5f)
+        val dekPath = TestFinger.draw("dek")
+        val beforeDeKCost = dec.decode(dekPath, layout, ctx, 8).first { it.keys == "deK" }.cost
+        rec.observe("deK", true, 1f)
+        val afterDeKCost = dec.decode(dekPath, layout, ctx, 8).first { it.keys == "deK" }.cost
+        assertTrue("before=$beforeDeKCost after=$afterDeKCost", beforeDeKCost - afterDeKCost > 1.2f)
+
+        // 2-letter high-cost aux homophone (deKE vs competing 2-syllable deke)
+        rec.clear()
+        val dekePath = TestFinger.draw("deke")
+        val before2 = dec.decode(dekePath, layout, ctx, 8)
+        val before2Margin = before2.first { it.keys == "deKE" }.cost - before2.first { it.keys == "deke" }.cost
+        rec.observe("deKE", true, 1f)
+        val after2 = dec.decode(dekePath, layout, ctx, 8)
+        val after2Margin = after2.first { it.keys == "deKE" }.cost - after2.first { it.keys == "deke" }.cost
+        assertTrue("before=$before2Margin after=$after2Margin", before2Margin - after2Margin > 1.5f)
+
+        // Multi-syllable inline-aux homophone (xtXxi vs pure xtxi)
+        rec.clear()
+        val xtxxiPath = TestFinger.draw("xtxxi")
+        val beforeInline = dec.decode(xtxxiPath, layout, ctx, 8)
+        val beforeInlineMargin =
+            beforeInline.first { it.keys == "xtXxi" }.cost - beforeInline.first { it.keys == "xtxi" }.cost
+        rec.observe("xtXxi", true, 1f)
+        val afterInline = dec.decode(xtxxiPath, layout, ctx, 8)
+        val afterInlineMargin =
+            afterInline.first { it.keys == "xtXxi" }.cost - afterInline.first { it.keys == "xtxi" }.cost
+        assertTrue("before=$beforeInlineMargin after=$afterInlineMargin", beforeInlineMargin - afterInlineMargin > 1.2f)
+
+        // Exact recent observation of a low-cost aux word never incurs a positive penalty even with large history
+        rec.clear()
+        repeat(250) { rec.observe("w$it", true, 1f) }
+        rec.observe("deA", false, 0.25f)
+        assertTrue(rec.costWithAux("deA", "de", 3.5f) <= 3.5f)
+    }
 }

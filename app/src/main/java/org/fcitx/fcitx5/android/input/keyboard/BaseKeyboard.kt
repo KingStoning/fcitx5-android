@@ -434,7 +434,7 @@ abstract class BaseKeyboard(
         val listener = activeGlideListener ?: return
         val layout = letterLayout ?: return
         val wasGliding = glideTracker.glide != null
-        glideTracker.beforeDown()?.let { path ->
+        glideTracker.beforeDown(event.eventTime)?.let { path ->
             if (!wasGliding) {
                 touchTargets.keys.toList().forEach { pid ->
                     if (glideTracker.state(pid) == GlideTracker.State.Finished) {
@@ -554,7 +554,11 @@ abstract class BaseKeyboard(
             event.metaState, event.xPrecision, event.yPrecision,
             event.deviceId, event.edgeFlags
         )
-        target.view.dispatchTouchEvent(e)
+        try {
+            target.view.dispatchTouchEvent(e)
+        } finally {
+            e.recycle()
+        }
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {

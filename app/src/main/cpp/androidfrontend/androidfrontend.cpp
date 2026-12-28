@@ -492,13 +492,15 @@ std::optional<std::string> AndroidFrontend::replaceComposition(
         auto composed = ic->composedText();
         auto sig = ic->compositionSignature();
         int unchangedLower = 0;
-        size_t ignoredKeys = 0;
+        size_t totalIgnoredKeys = 0;
+        bool prevWasSingleAux = false;
+        bool pendingSilentAuxMerge = false;
         for (size_t i = 0; i < keys.size(); i++) {
             const bool accepted = type(keys[i]);
             if (!accepted) {
-                // it's not ready: take back those that did arrive
+                // it's not ready: take back only those keys that actually entered the composition
                 complete = false;
-                eraseUpTo(i);
+                eraseUpTo(i - totalIgnoredKeys);
                 break;
             }
             auto next = ic->composedText();
@@ -512,26 +514,50 @@ std::optional<std::string> AndroidFrontend::replaceComposition(
             if (!isAuxKey && ic->isComposing()) {
                 if (next == composed) {
                     unchangedLower++;
-                    ignoredKeys = (nextSig == sig) ? ignoredKeys + 1 : 0;
+                    if (nextSig == sig) {
+                        if (prevWasSingleAux && i + 1 < keys.size()) {
+                            pendingSilentAuxMerge = true;
+                        } else {
+                            if (pendingSilentAuxMerge) {
+                                totalIgnoredKeys++;
+                                pendingSilentAuxMerge = false;
+                            }
+                            totalIgnoredKeys++;
+                        }
+                    } else {
+                        pendingSilentAuxMerge = false;
+                    }
                     if (unchangedLower >= 2 || (i + 1 == keys.size() && nextSig == sig)) {
-                        // composition is too long: take back those that did arrive
+                        // composition is too long: take back only those keys that arrived
+                        if (pendingSilentAuxMerge) {
+                            totalIgnoredKeys++;
+                            pendingSilentAuxMerge = false;
+                        }
                         complete = false;
-                        eraseUpTo(i + 1 - ignoredKeys);
+                        eraseUpTo((i + 1) - totalIgnoredKeys);
                         break;
                     }
                 } else {
                     unchangedLower = 0;
-                    ignoredKeys = 0;
+                    pendingSilentAuxMerge = false;
                 }
+                prevWasSingleAux = false;
             } else if (isAuxKey && ic->isComposing() && unchangedLower >= 1 &&
                        next == composed && nextSig == sig) {
                 // a preceding lowercase key produced no change and this aux key also had no effect
+                if (pendingSilentAuxMerge) {
+                    totalIgnoredKeys++;
+                    pendingSilentAuxMerge = false;
+                }
+                totalIgnoredKeys++;
                 complete = false;
-                eraseUpTo(i - ignoredKeys);
+                eraseUpTo((i + 1) - totalIgnoredKeys);
                 break;
             } else {
                 unchangedLower = 0;
-                ignoredKeys = 0;
+                pendingSilentAuxMerge = false;
+                prevWasSingleAux = isAuxKey &&
+                        (i > 0 && !(keys[i - 1].sym() >= FcitxKey_A && keys[i - 1].sym() <= FcitxKey_Z));
             }
             composed = std::move(next);
             sig = std::move(nextSig);

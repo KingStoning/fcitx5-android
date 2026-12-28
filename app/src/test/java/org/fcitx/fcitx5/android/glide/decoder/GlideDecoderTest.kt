@@ -205,7 +205,7 @@ class GlideDecoderTest {
 
     @Test
     fun restShowsThatAuxiliaryLettersFollow() {
-        val lexicon = TestLexicon().word("ni", "你", 5f).word("nipx", "拟票", 8.5f).aux("ni", "px", '尼', 1f).build()
+        val lexicon = TestLexicon().word("ni", "你", 5f).word("nipx", "拟票", 8.0f).aux("ni", "px", '尼', 1f).build()
         val decoder = GlideDecoder(lexicon)
         val path = TestFinger.draw("nipx")
         fun best(path: GlidePath) = decoder.decode(path, TestFinger.layout, DIRECT)[0].keys
@@ -689,5 +689,106 @@ class GlideDecoderTest {
             "withHom=${withHom[0].cost} withoutHom=${withoutHom[0].cost}",
             withHom[0].cost < withoutHom[0].cost - 0.8f
         )
+    }
+
+    @Test
+    fun grammarAntiStealingProtectsExplicitAuxFromPureSyllable() {
+        val lexicon = TestLexicon()
+            .word("ui", "时", 5f)
+            .word("jm", "见", 5f)
+            .aux("jm", "aa", '见', 0.2f)
+            .aux("jm", "mm", '间', 0.8f)
+            .word("uijm", "时间", 5.6f)
+            .build()
+        val grammar = GlideGrammar.open(grammarFile("时间" to 20f))!!
+        val grammarDecoder = GlideDecoder(lexicon, grammar)
+        val layout = TestFinger.layout
+
+        // When explicit aux jmM ("间") competes in Pass 1, pure jm ("见") must not steal "时间"'s homophone bonus
+        val auxPath = TestFinger.draw("jmm").restOn('m', 220)
+        val directTime = grammarDecoder.decode(auxPath, layout, GlideContext(GlideAux.Direct, previousText = "时"), 8)
+            .also { assertContract(it, 8) }
+        val directUnknown = grammarDecoder.decode(auxPath, layout, GlideContext(GlideAux.Direct, previousText = "无"), 8)
+            .also { assertContract(it, 8) }
+        Assert.assertEquals("jmM", directTime[0].keys)
+        Assert.assertEquals("间", directTime[0].text)
+        val jmMTimeCost = directTime.first { it.keys == "jmM" }.cost
+        val jmMUnknownCost = directUnknown.first { it.keys == "jmM" }.cost
+        Assert.assertTrue("jmMTime=$jmMTimeCost jmMUnknown=$jmMUnknownCost", jmMTimeCost < jmMUnknownCost - 2.5f)
+        val jmTimeCost = directTime.first { it.keys == "jm" }.cost
+        val jmUnknownCost = directUnknown.first { it.keys == "jm" }.cost
+        Assert.assertEquals(jmUnknownCost, jmTimeCost, 1e-4f)
+
+        // When no aux candidate competes (pure Flypy GlideAux.Off), pure jm retains full topHomophones scoring
+        val purePath = TestFinger.draw("jm")
+        val offTimeCost = grammarDecoder.decode(purePath, layout, GlideContext(GlideAux.Off, previousText = "时"))
+            .first { it.keys == "jm" }.cost
+        val offUnknownCost = grammarDecoder.decode(purePath, layout, GlideContext(GlideAux.Off, previousText = "无"))
+            .first { it.keys == "jm" }.cost
+        Assert.assertTrue("offTime=$offTimeCost offUnknown=$offUnknownCost", offTimeCost < offUnknownCost - 2.0f)
+    }
+
+    @Test
+    fun compoundBridgeRescuesPrunedGrammarCompounds() {
+        val lexicon = TestLexicon()
+            .word("na", "哪", 6f)
+            .word("ge", "个", 6.3f)
+            .word("he", "和", 6.3f)
+            .word("nage", "哪个", 6.9f)
+            .build()
+        val prunedGrammar = GlideGrammar.open(grammarFile("其他" to 18f))!!
+        val bridgeDecoder = GlideDecoder(lexicon, prunedGrammar)
+        val layout = TestFinger.layout
+        val startX = (layout.centerX['g' - 'a'] + layout.centerX['h' - 'a']) / 2f
+        val startY = layout.centerY['g' - 'a']
+        val endX = layout.centerX['e' - 'a']
+        val endY = layout.centerY['e' - 'a']
+        val between = TestFinger.path((0..20).map { i ->
+            Triple(startX + (endX - startX) * i / 20f, startY + (endY - startY) * i / 20f, 8 * i)
+        })
+
+        val afterNa = bridgeDecoder.decode(between, layout, GlideContext(previousText = "哪"))
+            .also { assertContract(it) }
+        val afterUnknown = bridgeDecoder.decode(between, layout, GlideContext(previousText = "无"))
+            .also { assertContract(it) }
+        Assert.assertEquals("ge", afterNa[0].keys)
+        val geNaCost = afterNa.first { it.keys == "ge" }.cost
+        val geUnknownCost = afterUnknown.first { it.keys == "ge" }.cost
+        val heNaCost = afterNa.first { it.keys == "he" }.cost
+        val heUnknownCost = afterUnknown.first { it.keys == "he" }.cost
+        Assert.assertTrue("geNa=$geNaCost geUnknown=$geUnknownCost", geNaCost < geUnknownCost - 0.35f)
+        Assert.assertEquals(heUnknownCost, heNaCost, 1e-4f)
+    }
+
+    @Test
+    fun auxContextPreservedAndAntiCollocationClamped() {
+        fun buildLexicon(withDePair: Boolean, withAntiPair: Boolean) = TestLexicon()
+            .word("de", "的", 3.5f)
+            .word("dr", "得", 6.0f)
+            .word("dc", "到", 5.5f)
+            .aux("de", "aa", '的', 0.1f)
+            .aux("de", "rr", '得', 0.8f)
+            .aux("de", "kk", '德', 1.5f)
+            .apply {
+                if (withDePair) pair("dr", "dc", -2.5f)
+                if (withAntiPair) pair("de", "dc", 2.5f)
+            }
+            .build()
+
+        // deR ("得") resolves its own entry context and receives "得"+"到" collocation bonus
+        val derdcPath = TestFinger.draw("derdc")
+        val withBonus = GlideDecoder(buildLexicon(withDePair = true, withAntiPair = true))
+            .decode(derdcPath, TestFinger.layout, DIRECT, 8).first { it.keys == "deRdc" }.cost
+        val withoutBonus = GlideDecoder(buildLexicon(withDePair = false, withAntiPair = true))
+            .decode(derdcPath, TestFinger.layout, DIRECT, 8).first { it.keys == "deRdc" }.cost
+        Assert.assertTrue("withBonus=$withBonus withoutBonus=$withoutBonus", withBonus < withoutBonus - 1.2f)
+
+        // Non-primary deK ("德") does not inherit primary de ("的")'s anti-collocation penalty
+        val dekdcPath = TestFinger.draw("dekdc")
+        val withAnti = GlideDecoder(buildLexicon(withDePair = true, withAntiPair = true))
+            .decode(dekdcPath, TestFinger.layout, DIRECT, 8).first { it.keys == "deKdc" }.cost
+        val withoutAnti = GlideDecoder(buildLexicon(withDePair = true, withAntiPair = false))
+            .decode(dekdcPath, TestFinger.layout, DIRECT, 8).first { it.keys == "deKdc" }.cost
+        Assert.assertEquals(withoutAnti, withAnti, 1e-4f)
     }
 }

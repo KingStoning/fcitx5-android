@@ -101,7 +101,6 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
 
     @Volatile
     private var schemeAux = GlideAux.Direct
-    private var schemeResolved = false
     private val aux get() = if (recognizeAux) schemeAux else GlideAux.Off
 
     /**
@@ -176,7 +175,6 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
                 RimeScheme.Other -> GlideAux.Off
                 RimeScheme.Unknown -> GlideAux.Direct
             }
-            schemeResolved = setup.scheme !is RimeScheme.Unknown
             // the same one again if nothing has changed
             engine = GlideEngineHolder.get(service.applicationContext, setup.grammar)
         }
@@ -192,13 +190,11 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     }
 
     override fun onImeUpdate(ime: InputMethodEntry) {
-        if (this.ime == ime) {
-            if (!schemeResolved) updateAvailability()
-            return
-        }
+        val changed = this.ime != ime
         this.ime = ime
-        schemeResolved = false
-        invalidateResults()
+        if (changed) invalidateResults()
+        // Unconditionally re-check build/*.schema.yaml timestamps so in-place Rime deployments
+        // (e.g. `/flypy` or `wanxiang_pro` option switches with the same display name) apply immediately.
         updateAvailability()
     }
 
@@ -213,6 +209,16 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
 
     private fun FcitxAPI.preeditText() =
         (inputPanelCached.preedit.strings + clientPreeditCached.strings).joinToString("")
+
+    private fun FormattedText.upToCursor(): String {
+        val s = toString()
+        return if (cursor in 0..s.length) s.substring(0, cursor) else s
+    }
+
+    private fun FcitxAPI.activePreeditUpToCursor(): String {
+        val panel = inputPanelCached.preedit
+        return if (panel.isNotEmpty()) panel.upToCursor() else clientPreeditCached.upToCursor()
+    }
 
     fun onCommitText(text: String) {
         if (!usable) return
@@ -252,7 +258,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     override fun onGlideStart(points: GlidePoints, layout: GlideLayout) {
         glideId++
         glideContext = if (fcitx.runImmediately { preeditText() }.isEmpty()) {
-            GlideContext(aux, previousText = committedText)
+            GlideContext(aux, previousText = freshPreviousText()).also { latestContext = it }
         } else latestContext
         gliding = true
         this.layout = layout
@@ -298,7 +304,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         }
         lastPreviewTime = now
         val id = glideId
-        val path = points.toPath()
+        val path = points.toPathAt(now)
         val glideContext = glideContext
         val grip = grip()
         previewJob = service.lifecycleScope.launch {
@@ -306,6 +312,9 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
                 ?: return@launch
             if (!gliding || id != glideId || result.text.isEmpty()) return@launch
             showPreview(result.text)
+        }
+        if (now - points.lastTime < MAX_DWELL_PREVIEW_MS) {
+            updatePreviewLater(points)
         }
     }
 
@@ -387,16 +396,12 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             val results = engine.decode(
                 path, layout, glideContext, grip, GlideAlternatives.RESULTS
             )
-            var best = results.firstOrNull() ?: return@postFcitxJob
-            var after = replaceComposition(before, 0, best.keys)
-            if (after == null && best.keys.any { it in 'A'..'Z' }) {
-                val fallback = results.firstOrNull { r -> r.keys.none { it in 'A'..'Z' } }
-                if (fallback != null) {
-                    after = replaceComposition(before, 0, fallback.keys)
-                    if (after != null) best = fallback
-                }
-            }
-            if (after == null) return@postFcitxJob
+            val primary = results.firstOrNull() ?: return@postFcitxJob
+            val fallback = if (primary.keys.any { it in 'A'..'Z' }) {
+                results.firstOrNull { r -> r.keys.none { it in 'A'..'Z' } }
+            } else null
+            val (best, after) = replaceWithFallback(before, "", primary, fallback)
+                ?: return@postFcitxJob
             composition.onGlide(before, best, after)
             observer.onGlide(
                 GlideObservation(
@@ -423,6 +428,38 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
 
     private suspend fun FcitxAPI.signature() = replaceComposition(null, 0, "").orEmpty()
 
+    /**
+     * Replaces [erasedKeys] at the end of composition [expected] with [primary] (or [fallback] if
+     * [primary] is rejected). If [erasedKeys] were already erased before [primary] failed mid-way,
+     * restores [erasedKeys] so Rime's preedit is never left half-deleted.
+     */
+    private suspend fun FcitxAPI.replaceWithFallback(
+        expected: String,
+        erasedKeys: String,
+        primary: GlideResult,
+        fallback: GlideResult? = null,
+        onRestored: (suspend (String) -> Unit)? = null
+    ): Pair<GlideResult, String>? {
+        if (erasedKeys.isNotEmpty() && signature() != expected) return null
+        replaceComposition(expected, erasedKeys.length, primary.keys)?.let {
+            return primary to it
+        }
+        var current = signature()
+        if (fallback != null) {
+            val eraseForFallback = if (current == expected) erasedKeys.length else 0
+            replaceComposition(current, eraseForFallback, fallback.keys)?.let {
+                return fallback to it
+            }
+            current = signature()
+        }
+        if (erasedKeys.isNotEmpty() && current != expected) {
+            replaceComposition(current, 0, erasedKeys)?.let { restored ->
+                onRestored?.invoke(restored)
+            }
+        }
+        return null
+    }
+
     private suspend fun FcitxAPI.onCompositionUpdate(signature: String) {
         latestContext = composition.context(signature, aux, previousText(signature))
     }
@@ -433,6 +470,27 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         .orEmpty()
         .takeLastWhile { !it.isWhitespace() && !it.isISOControl() }
         .takeLast(MAX_PREVIOUS_TEXT)
+
+    /**
+     * Refreshes surrounding text from the active [android.view.inputmethod.InputConnection] when
+     * composition is empty so cursor movements, candidate commits, or app edits never leave stale
+     * [committedText] for `.gram` scoring, while still preserving a just-committed string before
+     * an async editor round-trips its first selection update.
+     */
+    private fun freshPreviousText(): String {
+        val raw = service.currentInputConnection
+            ?.getTextBeforeCursor(MAX_PREVIOUS_TEXT, 0)
+            ?.toString()
+            ?: return committedText
+        val clean = raw
+            .takeLastWhile { !it.isWhitespace() && !it.isISOControl() }
+            .takeLast(MAX_PREVIOUS_TEXT)
+        if (committedText.isNotEmpty() && committedCursor == -1 && !clean.endsWith(committedText)) {
+            return committedText
+        }
+        committedText = clean
+        return clean
+    }
 
     /** what Rime currently makes of the composition, or the text before it */
     private suspend fun FcitxAPI.previousText(signature: String): String {
@@ -462,7 +520,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         invalidateResults()
         // whatever is committed because of this key will be appended later
         val isCommitKey = action is KeyAction.SymAction && action.sym.sym in COMMIT_KEYS
-        if (!isCommitKey && (action !is KeyAction.FcitxKeyAction || !action.act.isCompositionLetter())) {
+        if (!isCommitKey && (action !is KeyAction.FcitxKeyAction || !action.act.isCompositionKey())) {
             committedText = ""
         }
         if (!isGlideAvailable()) return false
@@ -479,13 +537,28 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
                 return true
             }
             is KeyAction.FcitxKeyAction -> {
-                if (!action.act.isCompositionLetter()) return false
+                if (!action.act.isCompositionKey()) return false
                 val letter = action.act[0]
                 service.postFcitxJob {
                     val before = signature()
+                    if (letter == '/' && before.isEmpty()) committedText = ""
+                    val preBefore = if (letter in 'a'..'z' && before.isNotEmpty()) {
+                        activePreeditUpToCursor()
+                    } else ""
                     sendKey(action.act, action.states.states, action.code)
                     val after = signature()
-                    composition.onLetter(before, letter, after)
+                    val (mergedAsAux, openedNewSyl) = if (letter in 'a'..'z' && before.isNotEmpty() && after.isNotEmpty()) {
+                        classifyManualLetterInPreedit(preBefore, activePreeditUpToCursor(), aux, before, after)
+                    } else {
+                        false to false
+                    }
+                    composition.onLetter(
+                        before = before,
+                        letter = letter,
+                        after = after,
+                        mergedIntoPreviousSyllable = mergedAsAux,
+                        openedNewSyllable = openedNewSyl
+                    )
                     observer.onContinue()
                     onCompositionUpdate(after)
                 }
@@ -495,8 +568,8 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         }
     }
 
-    private fun String.isCompositionLetter() =
-        length == 1 && (this[0] in 'a'..'z' || this[0] in 'A'..'Z')
+    private fun String.isCompositionKey() =
+        length == 1 && (this[0] in 'a'..'z' || this[0] in 'A'..'Z' || this[0] == '/')
 
     private suspend fun FcitxAPI.undoGlide(): Boolean {
         observer.discard()
@@ -516,16 +589,28 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         val action = ++actionCount
         undoable = action
         service.postFcitxJob {
-            val glide = composition.lastGlide
-            val after = glide?.let { replaceComposition(it.signature, it.keys.length, result.keys) }
-            if (after == null) {
+            val glide = composition.lastGlide ?: run {
                 service.lifecycleScope.launch { hideAlternatives() }
                 return@postFcitxJob
             }
-            composition.onReplace(result, after)
-            observer.onReplace(result.keys, result.probability, after)
+            val outcome = replaceWithFallback(
+                expected = glide.signature,
+                erasedKeys = glide.keys,
+                primary = result,
+                onRestored = { restoredSig ->
+                    composition.onReplace(replaced, restoredSig)
+                    onCompositionUpdate(restoredSig)
+                }
+            )
+            if (outcome == null) {
+                service.lifecycleScope.launch { hideAlternatives() }
+                return@postFcitxJob
+            }
+            val (chosen, after) = outcome
+            composition.onReplace(chosen, after)
+            observer.onReplace(chosen.keys, chosen.probability, after)
             onCompositionUpdate(after)
-            offerAlternatives(action, result, others)
+            offerAlternatives(action, chosen, others)
         }
     }
 
@@ -540,8 +625,10 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             last = best
             alternatives = others
             preeditText = text
-            val row = view.parent as? ViewGroup
-            alternativesUi.show(others.map { it.text }, ((row?.width ?: 0) * MAX_WIDTH_PERCENT).toInt())
+            val barWidth = generateSequence(view.parent as? View) { it.parent as? View }
+                .firstNotNullOfOrNull { it.width.takeIf { w -> w > 0 } }
+                ?: context.resources.displayMetrics.widthPixels
+            alternativesUi.show(others.map { it.text }, (barWidth * MAX_WIDTH_PERCENT).toInt())
         }
     }
 
@@ -579,7 +666,40 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
 
         // milliseconds
         private const val PREVIEW_INTERVAL = 80L
+        private const val MAX_DWELL_PREVIEW_MS = 450L
 
         private const val MAX_WIDTH_PERCENT = 0.55f
+
+        private fun Char.isSyllableDelimiter(): Boolean = isWhitespace() || this == '\''
+
+        /**
+         * Inspects Rime's preedit before and after a manual lowercase letter key tap while composing
+         * to determine whether Rime merged the letter into the preceding syllable (e.g. direct-aux
+         * `"xt"` -> `"xtx"`, `"学"` -> `"学x"`, or `"xué"` -> `"xué"`) vs opening a new 1-letter
+         * trailing syllable segment (`"xt"` -> `"xt x"`, `"学"` -> `"学 x"`, `"xt'x"`).
+         *
+         * @return `mergedIntoPreviousSyllable` to `openedNewSyllable`
+         */
+        internal fun classifyManualLetterInPreedit(
+            preBefore: String,
+            preAfter: String,
+            aux: GlideAux,
+            beforeSig: String,
+            afterSig: String
+        ): Pair<Boolean, Boolean> {
+            if (beforeSig.isEmpty() || afterSig.isEmpty()) return false to false
+            if (afterSig == beforeSig && preAfter == preBefore) return true to false
+            val b = preBefore.trim { it.isSyllableDelimiter() }
+            val a = preAfter.trim { it.isSyllableDelimiter() }
+            if (b.isEmpty() || a.isEmpty()) return false to false
+            val delimsBefore = b.count { it.isSyllableDelimiter() }
+            val delimsAfter = a.count { it.isSyllableDelimiter() }
+            val hasTrailingSingleLetter = a.length >= 2 &&
+                a.last() in 'a'..'z' &&
+                a[a.length - 2].isSyllableDelimiter()
+            val openedNew = delimsAfter > delimsBefore || hasTrailingSingleLetter
+            val mergedAsDirectAux = aux == GlideAux.Direct && !openedNew
+            return mergedAsDirectAux to openedNew
+        }
     }
 }

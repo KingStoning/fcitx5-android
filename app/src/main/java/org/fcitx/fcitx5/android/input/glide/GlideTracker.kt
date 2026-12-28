@@ -26,6 +26,7 @@ class GlidePoints(private val capacity: Int = 1024) {
 
     val lastX get() = x[size - 1]
     val lastY get() = y[size - 1]
+    val lastTime: Long get() = if (size == 0) 0L else startTime + t[size - 1]
 
     fun add(px: Float, py: Float, time: Long) {
         if (count == 0) startTime = time
@@ -49,12 +50,34 @@ class GlidePoints(private val capacity: Int = 1024) {
 
     fun toPath() = GlidePath(x.copyOf(size), y.copyOf(size), t.copyOf(size))
 
+    /**
+     * Like [toPath], appending a virtual stationary point at [time] when the finger has been held
+     * still for more than [STATIONARY_DWELL_MS] so pre-aux and echo-aux dwells are visible to
+     * live preview and rollover lift-off without mutating the recorded touch buffer.
+     */
+    fun toPathAt(time: Long): GlidePath {
+        if (size == 0) return toPath()
+        val nowRel = (time - startTime).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        if (nowRel - t[size - 1] <= STATIONARY_DWELL_MS) return toPath()
+        val px = x.copyOf(size + 1)
+        val py = y.copyOf(size + 1)
+        val pt = t.copyOf(size + 1)
+        px[size] = x[size - 1]
+        py[size] = y[size - 1]
+        pt[size] = nowRel
+        return GlidePath(px, py, pt)
+    }
+
     inline fun forEach(action: (x: Float, y: Float) -> Unit) {
         for (i in 0 until size) action(xAt(i), yAt(i))
     }
 
     fun xAt(i: Int) = x[i]
     fun yAt(i: Int) = y[i]
+
+    companion object {
+        const val STATIONARY_DWELL_MS = 30
+    }
 }
 
 /**
@@ -172,8 +195,8 @@ class GlideTracker {
          * When another finger touches down during two-handed typing, an undecided pointer that
          * has already glided clearly onto another key should finish as a glide instead of a tap.
          */
-        fun isRolloverGlide(): Boolean =
-            hasLeftKey(lastTime) ||
+        fun isRolloverGlide(time: Long = lastTime): Boolean =
+            hasLeftKey(maxOf(lastTime, time)) ||
                 (isOutside(points.lastX, points.lastY) && travel >= MIN_ROLLOVER_TRAVEL * unit)
     }
 
@@ -188,20 +211,22 @@ class GlideTracker {
 
     /**
      * Must be called before [down] of any pointer, also of those that aren't on letter keys
+     * @param time timestamp of the new pointer's down event, preserving stationary dwell on the finishing glide
      * @return the glide which is finished because of that
      */
-    fun beforeDown(): GlidePath? {
+    fun beforeDown(time: Long = -1L): GlidePath? {
         var path: GlidePath? = null
         pointers.values.forEach {
             when (it.state) {
                 State.Glide -> {
                     it.state = State.Finished
-                    path = it.points.toPath()
+                    path = if (time >= 0L) it.points.toPathAt(time) else it.points.toPath()
                 }
                 State.Undecided -> {
-                    if (path == null && it.isRolloverGlide()) {
+                    val evalTime = if (time >= 0L) maxOf(it.lastTime, time) else it.lastTime
+                    if (path == null && it.isRolloverGlide(evalTime)) {
                         it.state = State.Finished
-                        path = it.points.toPath()
+                        path = if (time >= 0L) it.points.toPathAt(time) else it.points.toPath()
                     } else {
                         it.state = State.Tap
                     }

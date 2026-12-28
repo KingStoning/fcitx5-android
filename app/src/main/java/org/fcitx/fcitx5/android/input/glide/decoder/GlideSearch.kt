@@ -28,6 +28,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         val syllableBefore = ShortArray(capacity)
         /** The word before the current one, see [GlideModel.context], or -1 */
         val context = IntArray(capacity)
+        /** Whether positive anti-collocation [GlideModel.pairCost] values from [context] apply */
+        val contextAllowPositivePair = BooleanArray(capacity)
         /** The current word is not the first one of the trace */
         val isNextWord = BooleanArray(capacity)
         /** Currently emitting 1 or 2 inline auxiliary letters inside an unfinished multi-syllable word */
@@ -62,6 +64,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             auxEntry[to] = auxEntry[from]
             syllableBefore[to] = syllableBefore[from]
             context[to] = context[from]
+            contextAllowPositivePair[to] = contextAllowPositivePair[from]
             isNextWord[to] = isNextWord[from]
             inWordAux[to] = inWordAux[from]
             wordHasInlineAux[to] = wordHasInlineAux[from]
@@ -188,7 +191,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             }
             add(
                 model.child(node, letter), letter, letterBefore, position + 1, 0, -1,
-                syllableBefore, context, false, false, false, false, 1,
+                syllableBefore, context, true, false, false, false, false, 1,
                 language, unlistedCost(context), 0f, -1, -1
             )
         }
@@ -200,7 +203,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
     /** Adds the hypothesis whose trace costs are in [scratch], unless it is too expensive */
     private fun add(
         node: Int, letter: Int, letterBefore: Int, position: Int, auxLetters: Int, auxEntry: Int,
-        syllableBefore: Int, context: Int, isNextWord: Boolean, inWordAux: Boolean,
+        syllableBefore: Int, context: Int, contextAllowPositivePair: Boolean, isNextWord: Boolean, inWordAux: Boolean,
         wordHasInlineAux: Boolean, hasAux: Boolean, wordCount: Int,
         language: Float, unlisted: Float, inWordAuxPaid: Float, parent: Int, finishedNode: Int
     ) {
@@ -239,6 +242,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         next.auxEntry[i] = auxEntry
         next.syllableBefore[i] = syllableBefore.toShort()
         next.context[i] = context
+        next.contextAllowPositivePair[i] = contextAllowPositivePair
         next.isNextWord[i] = isNextWord
         next.inWordAux[i] = inWordAux
         next.wordHasInlineAux[i] = wordHasInlineAux
@@ -414,8 +418,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                     if (!moveTo(i, c)) continue
                     add(
                         child, c, -1, position + 1, 0, -1, -1,
-                        level.context[i], level.isNextWord[i], false, true, true, level.wordCount[i].toInt(),
-                        resumeLanguage, unlisted, paid, trail, -1
+                        level.context[i], level.contextAllowPositivePair[i], level.isNextWord[i], false, true, true,
+                        level.wordCount[i].toInt(), resumeLanguage, unlisted, paid, trail, -1
                     )
                 }
             }
@@ -450,7 +454,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                 if (!moveTo(i, c)) continue
                 add(
                     child, c, letter, position + 1, 0, -1, syllableBefore,
-                    level.context[i], level.isNextWord[i], false, level.wordHasInlineAux[i], level.hasAux[i],
+                    level.context[i], level.contextAllowPositivePair[i], level.isNextWord[i], false,
+                    level.wordHasInlineAux[i], level.hasAux[i],
                     level.wordCount[i].toInt(), newLanguage, unlisted, paid, trail, -1
                 )
             }
@@ -477,7 +482,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
                             parameters.languageWeight * matchDelta * WORD_AUX_DELTA_SCALE
                 }
             }
-            val listed = if (level.context[i] < 0) Float.NaN else model.pairCost(level.context[i], node)
+            val rawListed = if (level.context[i] < 0) Float.NaN else model.pairCost(level.context[i], node)
+            val listed = if (!rawListed.isNaN() && !level.contextAllowPositivePair[i]) min(rawListed, 0f) else rawListed
             wordCost += parameters.languageWeight * model.wordCost(node)
             wordCost += if (listed.isNaN()) {
                 level.unlisted[i]
@@ -505,19 +511,53 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             }
         }
         val end = level.trace[traceBase + endSlot]
-        val context = context(i, trail, if (auxLetters == 0) node else -1, syllable)
-        val isKnown = auxLetters == 0 && context >= 0
+        val resolvedContext: Int
+        val allowPositivePair: Boolean
+        if (auxLetters == 0) {
+            resolvedContext = context(i, trail, node, syllable)
+            allowPositivePair = !level.wordHasInlineAux[i]
+        } else if (position >= 4) {
+            resolvedContext = context(i, trail, node, syllable)
+            allowPositivePair = false
+        } else if (syllable >= 0) {
+            val aux1: Int
+            val aux2: Int
+            if (auxLetters == 1) {
+                aux1 = letter
+                aux2 = -1
+            } else {
+                aux1 = if (parent >= 0) trailLetter[parent].toInt() else -1
+                aux2 = letter
+            }
+            val entryCtx = model.auxEntryContext(syllable, aux1, aux2)
+            val isPrimary = model.isPrimaryAuxEntry(syllable, aux1, aux2)
+            resolvedContext = if (entryCtx >= 0) {
+                entryCtx
+            } else if (isPrimary) {
+                context(i, trail, node, syllable)
+            } else {
+                -1
+            }
+            allowPositivePair = entryCtx >= 0 || isPrimary
+        } else {
+            resolvedContext = -1
+            allowPositivePair = false
+        }
+        val isKnown = resolvedContext >= 0 && (auxLetters == 0 || allowPositivePair)
         if (end < GlideAnchors.UNREACHABLE) {
-            val endCost = if (isKnown && level.isNextWord[i]) parameters.endWeight * model.endCost(context) else 0f
+            val endCost = if (isKnown && level.isNextWord[i]) parameters.endWeight * model.endCost(resolvedContext) else 0f
             addResult(end, wordCost + endCost, trail, node, level.hasAux[i], level.wordCount[i].toInt())
         }
         if (isLast) return
         if (!level.isNextWord[i]) {
             if (level.wordHasInlineAux[i]) wordCost += parameters.auxInWordPhraseCost
-            else if (auxLetters > 0) wordCost += parameters.auxInPhraseCost
+            else if (auxLetters > 0) {
+                wordCost += parameters.auxBeforeNextWordCost +
+                        if (auxLetters == 1 && position == 2) parameters.auxOneBeforeNextWordExtra else 0f
+            }
         }
-        if (isKnown) wordCost += parameters.endWeight * model.moreCost(context)
-        val unlisted = unlistedCost(context)
+        if (isKnown) wordCost += parameters.endWeight * model.moreCost(resolvedContext)
+        val unlisted = unlistedCost(resolvedContext)
         val nextWordLang = wordCost + parameters.nextWordCost
         var letters = model.childMask[0] and anchors.letters
         if (nonEnd == 0) letters = letters and (1 shl letter)
@@ -531,7 +571,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             ) continue
             if (!moveTo(i, c)) continue
             add(
-                child, c, -1, 1, 0, -1, syllable, context, true, false, false,
+                child, c, -1, 1, 0, -1, syllable, resolvedContext, allowPositivePair, true, false, false,
                 level.hasAux[i], level.wordCount[i].toInt() + 1,
                 nextWordLang, unlisted, 0f, trail, node
             )
@@ -546,11 +586,17 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
         var context = if (node < 0) -1 else model.context(node)
         if (context >= 0) return context
         if (node >= 0 && current.position[i] >= 6) {
-            // Skip past the last syllable's 2 lowercase letters and any inline auxiliary letters
+            // Skip past the last syllable's 2 lowercase letters and any auxiliary letters
             var t = trail
             var skipped = 0
+            var lastSecond = -1
+            var lastFirst = -1
             while (t >= 0 && skipped < 2) {
-                if (trailAuxLetters[t].toInt() == 0) skipped++
+                if (trailAuxLetters[t].toInt() == 0) {
+                    if (skipped == 0) lastSecond = trailLetter[t].toInt()
+                    else lastFirst = trailLetter[t].toInt()
+                    skipped++
+                }
                 t = trailParent[t]
             }
             while (t >= 0 && trailAuxLetters[t].toInt() > 0) t = trailParent[t]
@@ -559,8 +605,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             while (t >= 0 && trailAuxLetters[t].toInt() > 0) t = trailParent[t]
             val first = if (t >= 0) trailLetter[t].toInt() else -1
             val word = if (first >= 0 && second >= 0) model.syllableNode(first, second) else -1
-            val end = if (word < 0) -1 else {
-                model.syllableNode(current.letterBefore[i].toInt(), current.letter[i].toInt(), word)
+            val end = if (word < 0 || lastFirst < 0 || lastSecond < 0) -1 else {
+                model.syllableNode(lastFirst, lastSecond, word)
             }
             if (end >= 0) context = model.context(end)
         }
@@ -597,7 +643,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             ) continue
             if (!moveTo(i, c, applyAuxRest = true)) continue
             add(
-                node, c, -1, position, 1, model.auxFirstBest(syllable, c), syllable, -1,
+                node, c, -1, position, 1, model.auxFirstBest(syllable, c), syllable, -1, false,
                 current.isNextWord[i], false, false, true, current.wordCount[i].toInt(),
                 candLang, 0f, 0f, trail, -1
             )
@@ -652,7 +698,7 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             if (c != first && minTrace + anchors.minCostRemaining[c] + candLang > limit + PREPRUNE_EPS) continue
             if (!moveTo(i, c)) continue
             add(
-                node, c, -1, position, 2, entry, syllable, -1,
+                node, c, -1, position, 2, entry, syllable, -1, false,
                 current.isNextWord[i], false, false, true, current.wordCount[i].toInt(),
                 candLang, 0f, 0f, trail, -1
             )
@@ -679,8 +725,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             if (!moveTo(i, c, applyAuxRest = true)) continue
             add(
                 node, c, -1, position, 1, model.auxFirstBest(syllable, c), syllable,
-                current.context[i], current.isNextWord[i], true, false, true, current.wordCount[i].toInt(),
-                candLang, unlisted, parameters.auxInWordCost + firstCost, trail, -1
+                current.context[i], current.contextAllowPositivePair[i], current.isNextWord[i], true, false, true,
+                current.wordCount[i].toInt(), candLang, unlisted, parameters.auxInWordCost + firstCost, trail, -1
             )
         }
     }
@@ -710,8 +756,8 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
             if (!moveTo(i, c)) continue
             add(
                 node, c, -1, position, 2, entry, syllable,
-                current.context[i], current.isNextWord[i], true, false, true, current.wordCount[i].toInt(),
-                candLang, unlisted, parameters.auxInWordCost + scoreCost, trail, -1
+                current.context[i], current.contextAllowPositivePair[i], current.isNextWord[i], true, false, true,
+                current.wordCount[i].toInt(), candLang, unlisted, parameters.auxInWordCost + scoreCost, trail, -1
             )
         }
     }
@@ -880,6 +926,83 @@ internal class GlideSearch(private val model: GlideModel, private val parameters
 
     /** Number of words in a result (O(1), zero allocations) */
     fun wordCount(result: Int): Int = resultWordCount[result].toInt()
+
+    /**
+     * Zero-allocation structural analysis of [result] matching [wordKeys] and [words] on 2-letter syllable lexicons.
+     * Writes `[charLen, aux1Count, aux2Count, auxAfterSylCount, wordFinalAuxCount, inlineAuxCount, auxBeforeNextWordCount]`
+     * into `out[0..6]`.
+     */
+    fun analyzeResultStats(result: Int, keyLen: Int, out: IntArray) {
+        if (!resultHasAux[result]) {
+            val totalLower = keyLen + if (keyLen % 2 == 1 && pendingInitialLetter >= 0) 1 else 0
+            out[0] = if (totalLower >= 2) totalLower ushr 1 else 1
+            out[1] = 0
+            out[2] = 0
+            out[3] = 0
+            out[4] = 0
+            out[5] = 0
+            out[6] = 0
+            return
+        }
+        val totalWords = resultWordCount[result].toInt()
+        var totalLower = 0
+        var aux1 = 0
+        var aux2 = 0
+        var auxAfterSyl = 0
+        var wordFinalAux = 0
+        var inlineAux = 0
+        var auxBeforeNextWord = 0
+
+        var curUpper = 0
+        var curLower = 0
+        var curEndsWithAux = false
+        var curStarted = false
+
+        var t = resultTrail[result]
+        while (t >= 0) {
+            val isAux = trailAuxLetters[t] > 0
+            if (!curStarted) {
+                curStarted = true
+                curEndsWithAux = isAux
+            }
+            if (isAux) {
+                curUpper++
+            } else {
+                curLower++
+                totalLower++
+            }
+            val parent = trailParent[t]
+            if (trailNode[t] >= 0 || parent < 0) {
+                if (curUpper > 0) {
+                    if (curUpper == 1) aux1++ else aux2++
+                    if (curEndsWithAux) {
+                        val effectiveWordLower = if (parent < 0 && curLower % 2 == 1 && pendingInitialLetter >= 0) {
+                            curLower + 1
+                        } else {
+                            curLower
+                        }
+                        if (effectiveWordLower <= 2) auxAfterSyl++ else wordFinalAux++
+                        if (parent < 0 && totalWords > 1) auxBeforeNextWord++
+                    } else {
+                        inlineAux++
+                    }
+                }
+                curUpper = 0
+                curLower = 0
+                curEndsWithAux = false
+                curStarted = false
+            }
+            t = parent
+        }
+        if (totalLower % 2 == 1 && pendingInitialLetter >= 0) totalLower++
+        out[0] = if (totalLower >= 2) totalLower ushr 1 else 1
+        out[1] = aux1
+        out[2] = aux2
+        out[3] = auxAfterSyl
+        out[4] = wordFinalAux
+        out[5] = inlineAux
+        out[6] = auxBeforeNextWord
+    }
 
     /** Writes the letters into [output], returns their number */
     fun letters(result: Int, output: ByteArray): Int {
