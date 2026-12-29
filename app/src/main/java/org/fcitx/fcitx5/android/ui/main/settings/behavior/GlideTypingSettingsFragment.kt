@@ -98,6 +98,26 @@ class GlideTypingSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstan
     }
 
     override fun onPreferenceUiCreated(screen: PreferenceScreen) {
+        // right below the switch. These stay available when recording is off, as long as there are some
+        recordsPreference = Preference(screen.context).apply {
+            setup(getString(R.string.glide_records)) { navigateWithAnim(SettingsRoute.GlideRecords) }
+        }
+        screen.addPreference(recordsPreference)
+        screen.addPreference(Preference(screen.context).apply {
+            setup(
+                getString(R.string.glide_records_export),
+                summary = getString(R.string.glide_records_export_summary)
+            ) { chooseExport() }
+        })
+        screen.addPreference(Preference(screen.context).apply {
+            setup(
+                getString(R.string.glide_records_import),
+                summary = getString(R.string.glide_records_import_summary)
+            ) { importLauncher.launch("*/*") }
+        })
+        screen.addPreference(Preference(screen.context).apply {
+            setup(getString(R.string.glide_records_clear)) { confirmClear() }
+        })
         schemePreference = Preference(screen.context).apply {
             setup(
                 getString(R.string.glide_scheme),
@@ -118,26 +138,6 @@ class GlideTypingSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstan
             setup(getString(R.string.glide_adapt_reset)) { confirmReset() }
         }
         screen.addPreference(resetPreference)
-        // these stay available when recording is off, as long as there are some
-        recordsPreference = Preference(screen.context).apply {
-            setup(getString(R.string.glide_records)) { navigateWithAnim(SettingsRoute.GlideRecords) }
-        }
-        screen.addPreference(recordsPreference)
-        screen.addPreference(Preference(screen.context).apply {
-            setup(
-                getString(R.string.glide_records_export),
-                summary = getString(R.string.glide_records_export_summary)
-            ) { chooseExport() }
-        })
-        screen.addPreference(Preference(screen.context).apply {
-            setup(
-                getString(R.string.glide_records_import),
-                summary = getString(R.string.glide_records_import_summary)
-            ) { importLauncher.launch("*/*") }
-        })
-        screen.addPreference(Preference(screen.context).apply {
-            setup(getString(R.string.glide_records_clear)) { confirmClear() }
-        })
         screen.addPreference(Preference(screen.context).apply {
             setup(
                 getString(R.string.glide_about),
