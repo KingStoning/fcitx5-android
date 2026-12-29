@@ -393,14 +393,14 @@
     <string name="glide_adapt_count">已学习 %1$d 次滑动</string>
     <string name="glide_adapt_reset_confirm">将清除已学习的全部手指习惯数据。</string>
     <string name="glide_record">记录滑动轨迹</string>
-    <string name="glide_record_summary">保存每次滑动的轨迹、显示了哪些候选、有没有点候选，以及前后的文字，用来找出哪些字词识别不准。只保存在本机，写满后自动删除最旧的；密码框和无痕模式下不记录</string>
+    <string name="glide_record_summary">保存每次滑动的轨迹、显示了哪些候选、有没有点候选，以及前后的文字，用来找出哪些字词识别不准。只保存在本机，可以手动标注正确的字，写满后自动删除最旧的（已标注的保留）；密码框和无痕模式下不记录</string>
     <string name="glide_records">查看滑动记录</string>
-    <string name="glide_records_count">已记录 %1$d 次滑动</string>
+    <string name="glide_records_count">普通 %1$d 条，单手模式 %2$d 条，其中已标注 %3$d 条</string>
     <string name="glide_records_empty">还没有记录。打开“记录滑动轨迹”后滑动几次再来看。</string>
     <string name="glide_records_export">导出滑动记录</string>
     <string name="glide_records_export_summary">文件里有你输入过的文字，请只发给信任的人</string>
     <string name="glide_records_clear">清空滑动记录</string>
-    <string name="glide_records_clear_confirm">将删除全部滑动记录。</string>
+    <string name="glide_records_clear_confirm">将删除所选的滑动记录，包括已标注的。想保留请先导出。</string>
     <string name="glide_record_recognized">识别为：%1$s</string>
     <string name="glide_record_failed">没有识别出来</string>
     <string name="glide_record_offered">候选：%1$s</string>
@@ -409,4 +409,17 @@
     <string name="glide_record_undone">退格撤销了</string>
     <string name="glide_record_corrected">之后又改动过</string>
     <string name="glide_record_committed">最后上屏：%1$s</string>
+    <string name="glide_records_all">全部（%1$d）</string>
+    <string name="glide_records_normal">普通（%1$d）</string>
+    <string name="glide_records_one_handed">单手（%1$d）</string>
+    <string name="glide_records_annotated">已标注（%1$d）</string>
+    <string name="glide_records_import">导入滑动记录</string>
+    <string name="glide_records_import_summary">把导出的文件加进来，已有的记录会保留，重复的自动跳过</string>
+    <string name="glide_records_imported">已导入 %1$d 条记录</string>
+    <string name="glide_records_import_error">这个文件里没有滑动记录，或无法读取</string>
+    <string name="glide_record_annotate">标注正确的字</string>
+    <string name="glide_record_wanted">我想要的字</string>
+    <string name="glide_record_note">备注（可不填）</string>
+    <string name="glide_record_wanted_is">★ 想要的字：%1$s</string>
+    <string name="glide_record_note_is">备注：%1$s</string>
 </resources>

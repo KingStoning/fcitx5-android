@@ -13,12 +13,14 @@ import org.fcitx.fcitx5.android.input.glide.decoder.GlideContext
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideLayout
 import org.fcitx.fcitx5.android.input.glide.decoder.GlidePath
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideResult
+import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
  * One glide and what became of it, a line of JSON in the exported file. Only made if the user wants it,
  * see [GlideRecordStore].
  *
+ * @param id tells records apart when they are imported again
  * @param x,y points of the trace in pixels, relative to the keyboard, and [t] their time in ms
  * @param keyX,keyY centers of the letter keys, a to z
  * @param thumb x and y of the root of the thumb and the width of the screen, null for other fingers
@@ -30,6 +32,7 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GlideRecord(
+    val id: String,
     val version: String,
     val time: Long,
     val x: List<Int>,
@@ -58,7 +61,11 @@ data class GlideRecord(
     /** ms from the glide until it was clear */
     val decidedAfter: Long = 0,
     /** text that was finally entered with the composition this glide is part of, null if it never was */
-    @EncodeDefault val committed: String? = null
+    @EncodeDefault val committed: String? = null,
+    /** what user wanted to type, written down by hand later on */
+    val wanted: String? = null,
+    /** anything else user has to say about it */
+    val note: String? = null
 ) {
     @Serializable
     data class Result(val keys: String, val text: String, val probability: Float)
@@ -80,14 +87,23 @@ data class GlideRecord(
         Unknown
     }
 
+    val isAnnotated get() = wanted != null || note != null
+
+    /** whether the parts that are read from imported files fit together */
+    private val isValid
+        get() = id.isNotEmpty() && x.isNotEmpty() && x.size == y.size && x.size == t.size &&
+                keyX.size == LETTERS && keyY.size == LETTERS
+
     fun toJson() = json.encodeToString(serializer(), this)
 
     companion object {
+        private const val LETTERS = 26
         private val json = Json { ignoreUnknownKeys = true }
 
         fun of(
             time: Long, path: GlidePath, layout: GlideLayout, grip: GlideGrip, context: GlideContext, results: List<GlideResult>
         ) = GlideRecord(
+            id = UUID.randomUUID().toString(),
             version = BuildConfig.VERSION_NAME,
             time = time,
             x = List(path.size) { path.x[it].roundToInt() },
@@ -108,9 +124,9 @@ data class GlideRecord(
             results = results.map { Result(it.keys, it.text, (it.probability * 10000).roundToInt() / 10000f) }
         )
 
-        /** @return null if the line is damaged, for example because the app was killed */
+        /** @return null if the line is damaged, for example because the app was killed, or something else */
         fun fromJson(line: String): GlideRecord? = runCatching {
             json.decodeFromString(serializer(), line)
-        }.getOrNull()
+        }.getOrNull()?.takeIf { it.isValid }
     }
 }

@@ -16,26 +16,43 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.tabs.TabLayout
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.input.glide.GlideRecord
 import org.fcitx.fcitx5.android.input.glide.GlideRecordStore
+import org.fcitx.fcitx5.android.input.glide.GlideRecordStore.Selection
 import org.fcitx.fcitx5.android.utils.applyNavBarInsetsBottomPadding
 import org.fcitx.fcitx5.android.utils.formatDateTime
+import org.fcitx.fcitx5.android.utils.toast
 import splitties.dimensions.dp
 import splitties.resources.styledColor
+import splitties.resources.styledDrawable
+import java.io.IOException
 
-/** The latest glides: their traces, which readings were offered, and what user did with them */
+/**
+ * The latest glides: their traces, which readings were offered, and what user did with them. Tapping one of them allows
+ * to write down what it should have been.
+ */
 class GlideRecordsFragment : Fragment() {
-    private val adapter = Adapter()
+    private val adapter = Adapter(::edit)
     private lateinit var empty: TextView
+    private lateinit var tabs: TabLayout
+    private var loadJob: Job? = null
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
@@ -51,24 +68,99 @@ class GlideRecordsFragment : Fragment() {
             val padding = dp(32)
             setPadding(padding, padding, padding, padding)
         }
-        return FrameLayout(ctx).apply {
+        tabs = TabLayout(ctx).apply {
+            SELECTIONS.forEach { addTab(newTab()) }
+            addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+                override fun onTabSelected(tab: TabLayout.Tab) = load()
+                override fun onTabUnselected(tab: TabLayout.Tab) {}
+                override fun onTabReselected(tab: TabLayout.Tab) {}
+            })
+        }
+        val content = FrameLayout(ctx).apply {
             addView(list, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(empty, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(tabs, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
     }
 
     override fun onStart() {
         super.onStart()
-        viewLifecycleOwner.lifecycleScope.launch {
-            val records = GlideRecordStore.latest(requireContext(), MAX_RECORDS)
+        load()
+    }
+
+    private fun load() {
+        loadJob?.cancel()
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val ctx = requireContext()
+            val counts = GlideRecordStore.count(ctx)
+            listOf(
+                getString(R.string.glide_records_normal, counts.normal),
+                getString(R.string.glide_records_one_handed, counts.oneHanded),
+                getString(R.string.glide_records_annotated, counts.annotated)
+            ).forEachIndexed { i, text -> tabs.getTabAt(i)?.text = text }
+            val records =
+                GlideRecordStore.latest(ctx, SELECTIONS[tabs.selectedTabPosition.coerceAtLeast(0)], MAX_RECORDS)
             adapter.show(records)
             empty.visibility = if (records.isEmpty()) View.VISIBLE else View.GONE
         }
     }
 
+    private fun edit(record: GlideRecord) {
+        val ctx = requireContext()
+        fun field(hint: Int, text: String?) = EditText(ctx).apply {
+            setHint(hint)
+            setText(text)
+            // these glides are not about real input, and typing here must not add more records
+            imeOptions = imeOptions or EditorInfoCompat.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+
+        val wanted = field(R.string.glide_record_wanted, record.wanted).apply { setSingleLine() }
+        val note = field(R.string.glide_record_note, record.note)
+        // quicker than typing it, if it's there
+        val suggestions = LinearLayout(ctx)
+        record.results.map { it.text }.filter { it.isNotEmpty() }.distinct().take(MAX_SUGGESTIONS).forEach { text ->
+            suggestions.addView(Button(ctx, null, android.R.attr.buttonBarButtonStyle).apply {
+                this.text = text
+                isAllCaps = false
+                setOnClickListener { wanted.setText(text) }
+            })
+        }
+        val content = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(TraceView(ctx).also { it.record = record }, LinearLayout.LayoutParams(MATCH_PARENT, dp(120)))
+            addView(HorizontalScrollView(ctx).apply { addView(suggestions) })
+            addView(wanted, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(note, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        fun change(block: suspend () -> Unit) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    block()
+                } catch (e: IOException) {
+                    ctx.toast(e)
+                }
+                load()
+            }
+        }
+        AlertDialog.Builder(ctx)
+            .setTitle(R.string.glide_record_annotate)
+            .setView(ScrollView(ctx).apply { addView(content) })
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                change { GlideRecordStore.annotate(ctx, record, wanted.text.toString(), note.text.toString()) }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.delete) { _, _ -> change { GlideRecordStore.delete(ctx, record) } }
+            .show()
+    }
+
     private class Holder(val trace: TraceView, val text: TextView, root: View) : RecyclerView.ViewHolder(root)
 
-    private class Adapter : RecyclerView.Adapter<Holder>() {
+    private class Adapter(private val onClick: (GlideRecord) -> Unit) : RecyclerView.Adapter<Holder>() {
         private var records = emptyList<GlideRecord>()
 
         @SuppressLint("NotifyDataSetChanged")
@@ -84,11 +176,11 @@ class GlideRecordsFragment : Fragment() {
             val trace = TraceView(ctx)
             val text = TextView(ctx).apply {
                 textSize = 14f
-                setTextIsSelectable(true)
             }
             val root = LinearLayout(ctx).apply {
                 layoutParams = RecyclerView.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
                 gravity = Gravity.CENTER_VERTICAL
+                background = styledDrawable(android.R.attr.selectableItemBackground)
                 setPadding(dp(16), dp(8), dp(16), dp(8))
                 addView(trace, LinearLayout.LayoutParams(dp(148), dp(84)).apply { marginEnd = dp(12) })
                 addView(text, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -100,6 +192,7 @@ class GlideRecordsFragment : Fragment() {
             val record = records[position]
             holder.trace.record = record
             holder.text.text = holder.text.context.describe(record)
+            holder.itemView.setOnClickListener { onClick(record) }
         }
     }
 
@@ -153,6 +246,8 @@ class GlideRecordsFragment : Fragment() {
 
     companion object {
         private const val MAX_RECORDS = 300
+        private const val MAX_SUGGESTIONS = 8
+        private val SELECTIONS = listOf(Selection.Normal, Selection.OneHanded, Selection.Annotated)
 
         private fun Context.describe(record: GlideRecord) = buildString {
             val names = record.results.associate { it.keys to it.text }
@@ -182,8 +277,20 @@ class GlideRecordsFragment : Fragment() {
                 append('\n')
                 append(getString(R.string.glide_record_committed, it))
             }
+            record.wanted?.let {
+                append('\n')
+                append(getString(R.string.glide_record_wanted_is, it))
+            }
+            record.note?.let {
+                append('\n')
+                append(getString(R.string.glide_record_note_is, it))
+            }
             append('\n')
             append(formatDateTime(record.time))
+            if (record.oneHanded) {
+                append(" · ")
+                append(getString(R.string.one_handed_mode))
+            }
         }
     }
 }

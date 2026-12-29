@@ -393,14 +393,14 @@
     <string name="glide_adapt_count">Glides learned from: %1$d</string>
     <string name="glide_adapt_reset_confirm">Everything learned about your finger habits will be deleted.</string>
     <string name="glide_record">Record my glides</string>
-    <string name="glide_record_summary">Saves the trace of each glide, the readings that were offered, whether you picked one, and the text around it, to find out what is not recognized well. Only on this device, for the latest glides. Not in password fields or incognito mode</string>
+    <string name="glide_record_summary">Saves the trace of each glide, the readings that were offered, whether you picked one, and the text around it, to find out what is not recognized well. Only on this device, for the latest glides; tap one of them to write down what you wanted. Not in password fields or incognito mode</string>
     <string name="glide_records">Recorded glides</string>
-    <string name="glide_records_count">Glides recorded: %1$d</string>
+    <string name="glide_records_count">Normal: %1$d, one-handed mode: %2$d, annotated: %3$d</string>
     <string name="glide_records_empty">Nothing recorded yet. Turn on “Record my glides” and type something.</string>
     <string name="glide_records_export">Export recorded glides</string>
     <string name="glide_records_export_summary">The file contains text that you have typed. Only give it to people you trust</string>
     <string name="glide_records_clear">Delete recorded glides</string>
-    <string name="glide_records_clear_confirm">All recorded glides will be deleted.</string>
+    <string name="glide_records_clear_confirm">These records will be deleted, including those you have annotated. Export them first if you want to keep them.</string>
     <string name="glide_record_recognized">Recognized: %1$s</string>
     <string name="glide_record_failed">Not recognized</string>
     <string name="glide_record_offered">Offered: %1$s</string>
@@ -409,4 +409,17 @@
     <string name="glide_record_undone">Undone with backspace</string>
     <string name="glide_record_corrected">Corrected afterwards</string>
     <string name="glide_record_committed">Entered in the end: %1$s</string>
+    <string name="glide_records_all">All (%1$d)</string>
+    <string name="glide_records_normal">Normal (%1$d)</string>
+    <string name="glide_records_one_handed">One-handed (%1$d)</string>
+    <string name="glide_records_annotated">Annotated (%1$d)</string>
+    <string name="glide_records_import">Import recorded glides</string>
+    <string name="glide_records_import_summary">Adds the records of an exported file, those that are here already are kept</string>
+    <string name="glide_records_imported">Records imported: %1$d</string>
+    <string name="glide_records_import_error">There are no recorded glides in this file, or it cannot be read</string>
+    <string name="glide_record_annotate">What did you want to type?</string>
+    <string name="glide_record_wanted">The text I wanted</string>
+    <string name="glide_record_note">Note (optional)</string>
+    <string name="glide_record_wanted_is">★ Wanted: %1$s</string>
+    <string name="glide_record_note_is">Note: %1$s</string>
 </resources>
