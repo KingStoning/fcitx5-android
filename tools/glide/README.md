@@ -100,9 +100,11 @@ each of them it sees 42 numbers, see `GlideNeuralReranker`, `GlideDecoder.applyN
 to those of the two best ones. `train_reranker.py` trains it from lists of candidates, on a GPU if there is one. It replaces
 `colab_wanxiang_gpu_trainer.py`, which writes version 1.
 
-- 740,000 simulated glides: clauses of CPED, KdConv, CrossWOZ and of the sample texts in rime-wanxiang-data, and words
+- 480,000 simulated glides: clauses of CPED, KdConv, CrossWOZ and of the sample texts in rime-wanxiang-data, and words
   drawn from `glide_flypy.bin`, a third to a half of them with auxiliary codes. Clauses are left out if the grammar model
   finds a homophone much more likely than a word, because that is often a typo. No text of them is in the app.
+- The points of two thirds of the traces are timed as touch screens deliver them, some of them late or unsteady. Without
+  that, the network relies on an even pace: it was worse than none when events came late.
 - The traces have hesitations and different fingers. They are simulated, so the parameters that describe the shape of real
   traces were not changed.
 - The other parameters in `GlideParameters` were found with an evolution strategy (CMA-ES) that runs the decoder itself.
