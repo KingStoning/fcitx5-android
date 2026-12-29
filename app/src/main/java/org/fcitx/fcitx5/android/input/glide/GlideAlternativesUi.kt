@@ -64,8 +64,11 @@ class GlideAlternativesUi(override val ctx: Context, private val theme: Theme) :
         }
     }
 
-    /** shows as many of [texts] as possible in [maxWidth], but at least the first one */
-    fun show(texts: List<String>, maxWidth: Int) {
+    /**
+     * shows as many of [texts] as possible in [maxWidth], but at least the first one
+     * @return number of them
+     */
+    fun show(texts: List<String>, maxWidth: Int): Int {
         val minChipWidth = ctx.dp(MIN_CHIP_WIDTH_DP)
         var remaining = if (maxWidth > 0) {
             maxWidth
@@ -88,6 +91,7 @@ class GlideAlternativesUi(override val ctx: Context, private val theme: Theme) :
             chip.visibility = if (full) View.GONE else View.VISIBLE
         }
         root.visibility = if (texts.isEmpty()) View.GONE else View.VISIBLE
+        return chips.count { it.visibility == View.VISIBLE }
     }
 
     private fun fallbackBarWidth(): Int =

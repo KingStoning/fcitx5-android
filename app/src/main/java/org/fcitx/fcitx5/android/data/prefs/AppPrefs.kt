@@ -343,6 +343,12 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
             true,
             R.string.glide_adapt_summary
         ) { enabled.getValue() }
+        val record = switch(
+            R.string.glide_record,
+            "glide_record",
+            false,
+            R.string.glide_record_summary
+        ) { enabled.getValue() }
     }
 
     inner class Candidates :
