@@ -107,6 +107,10 @@ to those of the two best ones. `train_reranker.py` trains it from lists of candi
   that, the network relies on an even pace: it was worse than none when events came late.
 - The traces have hesitations and different fingers. They are simulated, so the parameters that describe the shape of real
   traces were not changed.
+- A second round went on from that network with traces of a real thumb, recorded by the app (`GlideRecorder`). The strokes
+  between two keys, their speed, wobble and corners were cut out and put together again for 80,000 other glides. Records
+  that are far off the wanted keys were left out or weigh less: they are slips, not errors of the decoder. The network goes
+  60 % of the way to the new one (`--mix`), which keeps the results for simulated traces. The records are private and not here.
 - The other parameters in `GlideParameters` were found with an evolution strategy (CMA-ES) that runs the decoder itself.
 
 ## File format, version 3

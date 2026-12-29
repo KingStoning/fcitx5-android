@@ -5,9 +5,13 @@
 #
 """Trains glide_reranker.bin on candidate lists exported from the decoder. Uses a GPU if there is one.
 
-Input, little-endian, repeated: i32 category, i32 count, count * (i32 is right, f32 cost, f32[42] features).
-Glides without auxiliary letters must not get worse: when a wrong candidate overtakes a right one there, it counts more,
-and the blend weight is chosen on data that is not trained on, with that as a condition.
+Input, little-endian, repeated: i32 category + (weight in % << 8), i32 count, count * (i32 is right, f32 cost, f32[42]
+features). Several candidates may be right: other codes for the same text. Files: simulated traces to train on and to check,
+traces of new words drawn with pieces of recorded strokes, recorded glides themselves, glides that repeat the last key as
+an auxiliary letter, and drawn traces to check. A recorded glide weighs less the further it is off the keys that were
+wanted: nobody should pay for a slip of the finger.
+
+--init goes on from an earlier network, and --mix goes only part of the way from there to the new one.
 """
 import argparse
 import copy
@@ -21,14 +25,14 @@ import torch.nn.functional as F
 CATEGORIES = ['plain1', 'plain2', 'plain3-4', 'plain5-7', 'char1', 'char2', 'word1', 'word2', 'inner1', 'inner2',
               'sent1', 'sent2']
 # assumed share of each kind of glide
-SHARE = [.09, .20, .20, .13, .06, .05, .06, .05, .03, .03, .06, .04]
+SHARE = [.20, .20, .16, .10, .09, .10, .05, .04, .02, .02, .06, .04]
 K, F0 = 16, 42
 MAGIC = 0x4E524C47
 
 
 def load(path):
     data = np.fromfile(path, dtype='<i4')
-    cats, xs, costs, labels = [], [], [], []
+    cats, xs, costs, labels, weights = [], [], [], [], []
     pos = 0
     while pos < len(data):
         n = int(data[pos + 1])
@@ -36,12 +40,16 @@ def load(path):
         x, c = np.zeros((K, F0), np.float32), np.full(K, 1e4, np.float32)
         c[:n] = np.ascontiguousarray(rows[:, 1]).view('<f4')
         x[:n] = np.ascontiguousarray(rows[:, 2:]).view('<f4')
-        cats.append(int(data[pos]))
+        cats.append(int(data[pos]) & 255)
+        weights.append((int(data[pos]) >> 8) / 100 or 1.0)
         xs.append(x)
         costs.append(c)
-        labels.append(int(np.argmax(rows[:, 0])))
+        ok = np.zeros(K, bool)
+        ok[:n] = rows[:, 0] > 0
+        labels.append(ok)
         pos += 2 + n * (F0 + 2)
-    return [torch.from_numpy(np.array(a)) for a in (cats, xs, costs, labels)]
+    weights = np.array(weights, np.float32)
+    return [torch.from_numpy(np.array(a)) for a in (cats, xs, costs, labels, weights)]
 
 
 class Ensemble(torch.nn.Module):
@@ -70,8 +78,26 @@ class Ensemble(torch.nn.Module):
 
 
 def accuracy(costs, labels, cats):
-    right = (costs.argmin(-1) == labels).float()
+    right = labels.gather(1, costs.argmin(-1, keepdim=True))[:, 0].float()
     return [100 * right[cats == c].mean().item() if (cats == c).any() else float('nan') for c in range(len(SHARE))]
+
+
+def read(path, model):
+    b = open(path, 'rb').read()
+    _, _, m, d, h1, h2, _, _ = struct.unpack('<6I2f', b[:32])
+    v, at = np.frombuffer(b[32:], '<f4').copy(), 0
+
+    def take(*shape):
+        nonlocal at
+        n = int(np.prod(shape))
+        at += n
+        return torch.from_numpy(v[at - n:at].reshape(shape).copy())
+    s = {'mean': take(d), 'inv_std': take(d)}
+    parts = [[(take(o, i).T, take(1, o)) for i, o in ((d, h1), (h1, h2), (h2, 1))] for _ in range(m)]
+    for j in range(3):
+        s[f'w{j + 1}'] = torch.stack([q[j][0] for q in parts])
+        s[f'b{j + 1}'] = torch.stack([q[j][1] for q in parts])
+    model.load_state_dict(s)
 
 
 def write(path, model, blend):
@@ -91,7 +117,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('train')
     p.add_argument('dev')
+    p.add_argument('hand')
+    p.add_argument('real')
+    p.add_argument('echo')
+    p.add_argument('hdev')
     p.add_argument('out')
+    p.add_argument('--init')
+    p.add_argument('--mix', type=float, default=1.0)
+    p.add_argument('--parts', type=float, nargs=4, default=[.55, .33, .03, .09])
     p.add_argument('--minutes', type=float, default=60)
     p.add_argument('--epochs', type=int, default=30)
     p.add_argument('--models', type=int, default=5)
@@ -105,17 +138,31 @@ def main():
     a = p.parse_args()
     torch.manual_seed(1)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    cats, x, cost, label = [t.to(device) for t in load(a.train)]
-    dcats, dx, dcost, dlabel = [t.to(device) for t in load(a.dev)]
+    files = [load(f) for f in (a.train, a.hand, a.real, a.echo)]
+    source = torch.cat([torch.full((len(f[0]),), i) for i, f in enumerate(files)]).to(device)
+    cats, x, cost, label, given = [torch.cat(t).to(device) for t in zip(*files)]
+    print('traces', [len(f[0]) for f in files], flush=True)
+    del files
+    dcats, dx, dcost, dlabel, _ = [t.to(device) for t in load(a.dev)]
+    hcats, hx, hcost, hlabel, _ = [t.to(device) for t in load(a.hdev)]
     n = len(cats)
     print(f'{device}: {n} traces to train on, {len(dcats)} to check', flush=True)
     valid = cost < 1e3
     mean, std = x[valid].mean(0), x[valid].std(0)
     model = Ensemble(a.models, a.context, a.h1, a.h2, a.max_delta, mean.repeat(1 + a.context),
                      (1 / std.clamp(min=1e-2)).repeat(1 + a.context)).to(device)
-    count = torch.bincount(cats, minlength=len(SHARE)).clamp(min=1).float()
-    weight = (torch.tensor(SHARE, device=device) / count)[cats] * n
-    weight *= 1 + a.guard * ((cats < 4) & (cost.argmin(-1) == label)).float()
+    if a.init:
+        read(a.init, model)
+    right = label.gather(1, cost.argmin(-1, keepdim=True))[:, 0]
+    weight = torch.zeros(n, device=device)
+    for i, part in enumerate(a.parts):
+        here = source == i
+        w = given.clone()
+        if i != 2:
+            count = torch.bincount(cats[here], minlength=len(SHARE)).clamp(min=1).float()
+            w *= (torch.tensor(SHARE, device=device) / count)[cats]
+        w *= 1 + a.guard * ((cats < 4) & right).float()
+        weight[here] = w[here] / w[here].sum() * part * n
     weight /= weight.mean()
     opt = torch.optim.AdamW(model.parameters(), a.lr, weight_decay=2e-2)
     steps = a.epochs * (n // a.batch)
@@ -129,15 +176,20 @@ def main():
 
     def check(net, tag):
         nonlocal best
-        with torch.no_grad():
-            delta = torch.cat([net(b.expand(a.models, *b.shape)).mean(0) for b in dx.split(4096)])
-        for blend in (.4, .6, .8, 1.0):
-            acc = accuracy(dcost + blend * delta, dlabel, dcats)
-            total = sum(s * v for s, v in zip(SHARE, acc))
-            plain_ok = all(acc[c] >= base[c] - .12 for c in range(4))
-            if plain_ok and total > best[0]:
-                best = (total, copy.deepcopy(net), blend)
-                print(f'{tag} blend {blend} total {total:.3f} *', ' '.join(f'{c} {v:.2f}' for c, v in zip(CATEGORIES, acc)), flush=True)
+        out = []
+        for xx, cc, ll, kk in ((dx, dcost, dlabel, dcats), (hx, hcost, hlabel, hcats)):
+            with torch.no_grad():
+                delta = torch.cat([net(b.expand(a.models, *b.shape)).mean(0) for b in xx.split(4096)])
+            out.append(accuracy(cc + delta, ll, kk))
+        sim, hand = [sum(s * v for s, v in zip(SHARE, o) if v == v) for o in out]
+        total = .5 * sim + .5 * hand
+        mark = ''
+        if total > best[0]:
+            best, mark = (total, copy.deepcopy(net), 1.0), '*'
+        print(f'{tag} simulated {sim:.3f} real strokes {hand:.3f} {mark}', flush=True)
+
+    best = (0.0, None, 1.0)
+    check(model, 'start')
 
     step = 0
     for epoch in range(a.epochs):
@@ -147,7 +199,9 @@ def main():
         for i in range(0, n - a.batch + 1, a.batch):
             idx = order[:, i:i + a.batch]
             c = cost[idx] + model(x[idx])
-            loss = (F.cross_entropy(-c.flatten(0, 1), label[idx].flatten(), reduction='none') * weight[idx].flatten()).mean()
+            # several candidates may be right: the same text with other codes
+            miss = torch.logsumexp(-c, -1) - torch.logsumexp((-c).masked_fill(~label[idx], -1e9), -1)
+            loss = (miss * weight[idx]).mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
@@ -163,7 +217,7 @@ def main():
             with torch.no_grad():
                 for k, v in average.state_dict().items():
                     v.lerp_(state[k], 1 / averaged)
-        if epoch % 3 == 2 or epoch == a.epochs - 1:
+        if True:
             print(f'epoch {epoch + 1} loss {total / (n // a.batch):.4f} {time.time() - start:.0f} s', flush=True)
             check(model, f'epoch {epoch + 1}')
             if average is not None:
@@ -173,6 +227,13 @@ def main():
     if best[1] is None:
         print('nothing better than the costs without a network')
         return
+    if a.init and a.mix < 1:
+        old = Ensemble(a.models, a.context, a.h1, a.h2, a.max_delta, mean.repeat(1 + a.context),
+                       mean.repeat(1 + a.context)).to(device)
+        read(a.init, old)
+        with torch.no_grad():
+            for k, v in best[1].state_dict().items():
+                v.lerp_(old.state_dict()[k], 1 - a.mix)
     write(a.out, best[1], best[2])
     print(f'{a.out}: total {best[0]:.3f}, blend {best[2]}')
 
