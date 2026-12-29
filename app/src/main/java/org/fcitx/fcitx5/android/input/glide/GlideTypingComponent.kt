@@ -47,7 +47,8 @@ import splitties.bitflags.hasFlag
 import java.io.File
 
 /**
- * Turns glides on the keyboard into keys for Rime. Never logs or stores what has been typed.
+ * Turns glides on the keyboard into keys for Rime. Never logs or stores what has been typed, unless the user has turned
+ * on [GlideRecordStore].
  */
 class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     InputBroadcastReceiver, GlideListener {
@@ -65,6 +66,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     private val recognizeAux by prefs.recognizeAux
     private val rightThumb by prefs.rightThumb
     private val adaptToUser by prefs.adaptToUser
+    private val record by prefs.record
 
     private var enabled = prefs.enabled.getValue()
 
@@ -75,7 +77,10 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             updateAvailability()
         } else {
             reset()
-            service.postFcitxJob { observer.discard() }
+            service.postFcitxJob {
+                observer.discard()
+                recorder.discard()
+            }
             committedText = ""
             setupJob?.cancel()
             engine = null
@@ -118,6 +123,9 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
     private val observer = GlideObserver {
         if (adaptToUser) GlideProfiles.learn(context, it, remember = !incognito)
     }
+
+    /** same here */
+    private val recorder = GlideRecorder { if (record) GlideRecordStore.append(context, it) }
 
     /** what a glide would be decoded with, unless the composition changes */
     @Volatile
@@ -224,7 +232,11 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         if (!usable) return
         committedText = (committedText + text).takeLast(MAX_PREVIOUS_TEXT)
         committedCursor = -1
-        service.postFcitxJob { observer.onCommit(text, signature()) }
+        service.postFcitxJob {
+            val signature = signature()
+            observer.onCommit(text, signature)
+            recorder.onCommit(text, signature)
+        }
     }
 
     override fun onSelectionUpdate(start: Int, end: Int) {
@@ -244,7 +256,10 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         invalidateResults()
         if (gliding) onGlideCancel()
         trail?.clear()
-        if (enabled) service.postFcitxJob { observer.discard() }
+        if (enabled) service.postFcitxJob {
+            observer.discard()
+            recorder.onReset()
+        }
     }
 
     fun attachKeyboard(container: ViewGroup) {
@@ -389,6 +404,9 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         val action = ++actionCount
         undoable = action
         val grip = grip()
+        // must not be asked later, the next input field may be another one
+        val recording = record && !incognito
+        val time = System.currentTimeMillis()
         service.postFcitxJob {
             val before = signature()
             composition.forgetGlide()
@@ -396,12 +414,27 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             val results = engine.decode(
                 path, layout, glideContext, grip, GlideAlternatives.RESULTS
             )
-            val primary = results.firstOrNull() ?: return@postFcitxJob
+            val draft = if (recording) {
+                GlideRecord.of(time, path, layout, grip, glideContext, results)
+            } else {
+                // whatever is entered from now on has nothing to do with the glides before
+                recorder.onReset()
+                null
+            }
+            val primary = results.firstOrNull()
+            if (primary == null) {
+                draft?.let(recorder::onFailure)
+                return@postFcitxJob
+            }
             val fallback = if (primary.keys.any { it in 'A'..'Z' }) {
                 results.firstOrNull { r -> r.keys.none { it in 'A'..'Z' } }
             } else null
-            val (best, after) = replaceWithFallback(before, "", primary, fallback)
-                ?: return@postFcitxJob
+            val outcome = replaceWithFallback(before, "", primary, fallback)
+            if (outcome == null) {
+                draft?.let(recorder::onFailure)
+                return@postFcitxJob
+            }
+            val (best, after) = outcome
             composition.onGlide(before, best, after)
             observer.onGlide(
                 GlideObservation(
@@ -416,9 +449,13 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             } else {
                 listOf(best) + results.filter { it !== best && it !== results[0] }
             }
-            offerAlternatives(
-                action, best, GlideAlternatives.choose(ordered, GlideAlternativesUi.MAX_COUNT)
-            )
+            val others = GlideAlternatives.choose(ordered, GlideAlternativesUi.MAX_COUNT)
+            val entry = draft?.let {
+                recorder.onGlide(
+                    it.copy(entered = best.keys, offered = others.map(results::indexOf)), after
+                )
+            }
+            offerAlternatives(action, best, others) { entry?.visible = it }
         }
     }
 
@@ -528,7 +565,10 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             is KeyAction.SymAction -> {
                 if (!undo || action.sym.sym != FcitxKeyMapping.FcitxKey_BackSpace) {
                     // probably a correction, or moving the cursor
-                    if (action.sym.sym !in COMMIT_KEYS) service.postFcitxJob { observer.discard() }
+                    if (action.sym.sym !in COMMIT_KEYS) service.postFcitxJob {
+                        observer.discard()
+                        recorder.onCorrect()
+                    }
                     return false
                 }
                 service.postFcitxJob {
@@ -560,6 +600,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
                         openedNewSyllable = openedNewSyl
                     )
                     observer.onContinue()
+                    recorder.onContinue()
                     onCompositionUpdate(after)
                 }
                 return true
@@ -577,6 +618,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         composition.forgetGlide()
         val after = replaceComposition(glide.signature, glide.keys.length, "") ?: return false
         composition.onUndo(after)
+        recorder.onUndo()
         onCompositionUpdate(after)
         return true
     }
@@ -609,12 +651,15 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             val (chosen, after) = outcome
             composition.onReplace(chosen, after)
             observer.onReplace(chosen.keys, chosen.probability, after)
+            recorder.onPick(chosen.keys, after)
             onCompositionUpdate(after)
             offerAlternatives(action, chosen, others)
         }
     }
 
-    private fun FcitxAPI.offerAlternatives(action: Int, best: GlideResult, others: List<GlideResult>) {
+    private fun FcitxAPI.offerAlternatives(
+        action: Int, best: GlideResult, others: List<GlideResult>, onShown: (Int) -> Unit = {}
+    ) {
         val text = preeditText()
         service.lifecycleScope.launch {
             if (action != actionCount) return@launch
@@ -628,7 +673,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             val barWidth = generateSequence(view.parent as? View) { it.parent as? View }
                 .firstNotNullOfOrNull { it.width.takeIf { w -> w > 0 } }
                 ?: context.resources.displayMetrics.widthPixels
-            alternativesUi.show(others.map { it.text }, (barWidth * MAX_WIDTH_PERCENT).toInt())
+            onShown(alternativesUi.show(others.map { it.text }, (barWidth * MAX_WIDTH_PERCENT).toInt()))
         }
     }
 

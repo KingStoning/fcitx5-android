@@ -5,6 +5,8 @@
 package org.fcitx.fcitx5.android.ui.main.settings.behavior
 
 import android.os.Bundle
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
@@ -17,10 +19,15 @@ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
 import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceFragment
 import org.fcitx.fcitx5.android.input.glide.GlideEngineHolder
 import org.fcitx.fcitx5.android.input.glide.GlideProfiles
+import org.fcitx.fcitx5.android.input.glide.GlideRecordStore
 import org.fcitx.fcitx5.android.input.glide.RimeScheme
 import org.fcitx.fcitx5.android.input.glide.RimeSchemeReader
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideAux
+import org.fcitx.fcitx5.android.ui.main.settings.SettingsRoute
+import org.fcitx.fcitx5.android.utils.iso8601UTCDateTime
+import org.fcitx.fcitx5.android.utils.navigateWithAnim
 import org.fcitx.fcitx5.android.utils.setup
+import org.fcitx.fcitx5.android.utils.toast
 import java.io.File
 
 class GlideTypingSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstance().glide) {
@@ -28,11 +35,28 @@ class GlideTypingSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstan
     private lateinit var schemePreference: Preference
     private lateinit var grammarPreference: Preference
     private lateinit var resetPreference: Preference
+    private lateinit var recordsPreference: Preference
+    private lateinit var exportLauncher: ActivityResultLauncher<String>
 
     private val prefs = AppPrefs.getInstance().glide
 
     private val schemeReader by lazy {
         RimeSchemeReader(File(requireContext().getExternalFilesDir(null), RimeSchemeReader.RIME_DIR))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        exportLauncher = registerForActivityResult(CreateDocument("application/x-ndjson")) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val ctx = requireContext()
+            lifecycleScope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        ctx.contentResolver.openOutputStream(uri)!!.use { GlideRecordStore.export(ctx, it) }
+                    }
+                }.let { ctx.toast(it) }
+            }
+        }
+        super.onCreate(savedInstanceState)
     }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -62,6 +86,20 @@ class GlideTypingSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstan
             setup(getString(R.string.glide_adapt_reset)) { confirmReset() }
         }
         screen.addPreference(resetPreference)
+        // these stay available when recording is off, as long as there are some
+        recordsPreference = Preference(screen.context).apply {
+            setup(getString(R.string.glide_records)) { navigateWithAnim(SettingsRoute.GlideRecords) }
+        }
+        screen.addPreference(recordsPreference)
+        screen.addPreference(Preference(screen.context).apply {
+            setup(
+                getString(R.string.glide_records_export),
+                summary = getString(R.string.glide_records_export_summary)
+            ) { exportLauncher.launch("glide-records-${iso8601UTCDateTime()}.jsonl") }
+        })
+        screen.addPreference(Preference(screen.context).apply {
+            setup(getString(R.string.glide_records_clear)) { confirmClear() }
+        })
         screen.addPreference(Preference(screen.context).apply {
             setup(
                 getString(R.string.glide_about),
@@ -85,7 +123,23 @@ class GlideTypingSettingsFragment : ManagedPreferenceFragment(AppPrefs.getInstan
             .show()
     }
 
+    private fun confirmClear() {
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.glide_records_clear)
+            .setMessage(R.string.glide_records_clear_confirm)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.clear) { _, _ ->
+                lifecycleScope.launch {
+                    GlideRecordStore.clear(requireContext())
+                    updateCount()
+                }
+            }
+            .show()
+    }
+
     private suspend fun updateCount() {
+        recordsPreference.summary =
+            getString(R.string.glide_records_count, GlideRecordStore.count(requireContext()))
         resetPreference.summary =
             getString(R.string.glide_adapt_count, GlideProfiles.count(requireContext()))
     }
