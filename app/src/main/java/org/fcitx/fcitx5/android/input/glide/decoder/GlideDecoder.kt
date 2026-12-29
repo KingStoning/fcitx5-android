@@ -86,7 +86,7 @@ class GlideDecoder internal constructor(
         anchors.load(trace, profile)
         search.run(anchors, context, profile)
         // a syllable that was started before the trace is not a word that can be found there
-        if (context.pendingInitial == '\u0000') recentWords?.takeIf { it.size > 0 }?.let(::addRecentWords)
+        if (context.pendingInitial == '\u0000') recentWords?.takeIf { !it.isEmpty }?.let(::addRecentWords)
         val candidates = compareWithTrace()
         if (candidates.isEmpty()) return emptyList()
         cachedWordsCount = 0
@@ -135,7 +135,7 @@ class GlideDecoder internal constructor(
                 }
             }
             if (words.size > 1) cost = recent.jointCost(search.keys(i), cost)
-            val change = (cost - before) * parameters.languageWeight
+            val change = (cost - before) * parameters.languageWeight + recent.retryCost(search.keys(i))
             search.resultCost[i] += change
             search.resultLanguage[i] += change
         }

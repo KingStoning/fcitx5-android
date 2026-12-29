@@ -619,6 +619,7 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
         val after = replaceComposition(glide.signature, glide.keys.length, "") ?: return false
         composition.onUndo(after)
         recorder.onUndo()
+        if (adaptToUser && !incognito) GlideProfiles.reject(glide.keys)
         onCompositionUpdate(after)
         return true
     }
@@ -650,6 +651,8 @@ class GlideTypingComponent : UniqueViewComponent<GlideTypingComponent, View>(),
             }
             val (chosen, after) = outcome
             composition.onReplace(chosen, after)
+            // first, because it does not matter anymore as soon as the chosen one is accepted
+            if (adaptToUser && !incognito) GlideProfiles.reject(replaced.keys)
             observer.onReplace(chosen.keys, chosen.probability, after)
             recorder.onPick(chosen.keys, after)
             onCompositionUpdate(after)

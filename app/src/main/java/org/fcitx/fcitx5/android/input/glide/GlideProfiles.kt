@@ -92,6 +92,11 @@ object GlideProfiles {
         }
     }
 
+    /** Must be called when a glide that was read as [keys] was undone, or replaced by another result */
+    fun reject(keys: String) {
+        scope.launch { recentWords.reject(keys) }
+    }
+
     /** @return number of glides that have been learned from */
     suspend fun count(context: Context): Int = withContext(GlideEngineHolder.dispatcher) {
         KEYS.sumOf { get(context, it).count }

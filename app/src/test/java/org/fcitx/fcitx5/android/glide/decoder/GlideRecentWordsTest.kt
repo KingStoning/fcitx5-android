@@ -67,6 +67,37 @@ class GlideRecentWordsTest {
     }
 
     @Test
+    fun unnoticedMistakesDoNotTakeOver() {
+        // 舌头 instead of 设有: nobody noticed the first one, and the trace never had a chance again
+        repeat(3) { recent.observe("rt", false, 1f) }
+        assertTrue(9f - recent.cost("rt", 9f) < 1.2f)
+        recent.clear()
+        // but what was picked is certain
+        recent.observe("rt", true, 1f)
+        assertTrue(9f - recent.cost("rt", 9f) > 2.5f)
+    }
+
+    @Test
+    fun undoneResultsGiveWayUntilSomethingIsAccepted() {
+        fun cost() = decoder.decode(between, layout, GlideContext()).first { it.keys == "er" }.cost
+        val before = cost()
+        recent.reject("er")
+        assertTrue(cost() > before + 0.5f)
+        // a clear trace still wins
+        assertEquals("er", best(TestFinger.draw("er")))
+        recent.observe("nihc", false, 1f)
+        assertEquals(before, cost(), 0.1f)
+    }
+
+    @Test
+    fun undoingTakesBackWhatWasLearned() {
+        repeat(3) { recent.observe("rt", true, 1f) }
+        val learned = recent.cost("rt", 9f)
+        recent.reject("rt")
+        assertTrue(recent.cost("rt", 9f) > learned)
+    }
+
+    @Test
     fun forgetsOldWords() {
         recent.observe("rt", true, 1f)
         val letters = 'a'..'z'
