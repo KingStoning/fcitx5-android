@@ -95,9 +95,9 @@ Because of FrequencyWords, `glide_flypy.bin` as a whole is licensed under
 
 ## Reranker
 
-`app/src/main/res/raw/glide_reranker.bin` (format version 2) corrects the costs of the 16 best results of the decoder. For
+`app/src/main/res/raw/glide_reranker.bin` (format version 3) corrects the costs of the 16 best results of the decoder. For
 each of them it sees 42 numbers, see `GlideNeuralReranker`, `GlideDecoder.applyNeuralReranker` and `GlideMatcher.signs`, next
-to those of the two best ones. `train_reranker.py` trains it from lists of candidates, on a GPU if there is one. It replaces
+to those of the two best ones. `train_reranker.py` trains version 2 from lists of candidates, on a GPU if there is one. It replaces
 `colab_wanxiang_gpu_trainer.py`, which writes version 1.
 
 - 480,000 simulated glides: clauses of CPED, KdConv, CrossWOZ and of the sample texts in rime-wanxiang-data, and words
@@ -107,10 +107,14 @@ to those of the two best ones. `train_reranker.py` trains it from lists of candi
   that, the network relies on an even pace: it was worse than none when events came late.
 - The traces have hesitations and different fingers. They are simulated, so the parameters that describe the shape of real
   traces were not changed.
-- A second round went on from that network with traces of a real thumb, recorded by the app (`GlideRecorder`). The strokes
-  between two keys, their speed, wobble and corners were cut out and put together again for 80,000 other glides. Records
-  that are far off the wanted keys were left out or weigh less: they are slips, not errors of the decoder. The network goes
-  60 % of the way to the new one (`--mix`), which keeps the results for simulated traces. The records are private and not here.
+- More text did not help version 2 any further. The network now also reads 22 numbers for every key (`GlideMatcher.keySigns`):
+  where the finger was, turns, rests and the ways to and from the key. `train_key_reranker.py` trains it, and
+  `export_reranker.py` writes the file, format version 3.
+- That made simulated traces easy to tell apart from what a hand does, so traces are put together from strokes of a real thumb,
+  recorded by the app (`GlideRecorder`) and cut in the middle between two keys: what happens at the keys is as recorded.
+  Training stops when recorded glides of words that it has not seen get worse, long before simulated ones do.
+- Records that are far off the wanted keys were left out or weigh less: they are slips, not errors of the decoder. The
+  records are private and not here.
 - The other parameters in `GlideParameters` were found with an evolution strategy (CMA-ES) that runs the decoder itself.
 
 ## File format, version 3

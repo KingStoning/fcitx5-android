@@ -7,6 +7,7 @@ package org.fcitx.fcitx5.android.glide.decoder
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideAux
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideContext
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideDecoder
+import org.fcitx.fcitx5.android.input.glide.decoder.GlideMatcher
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideModel
 import org.fcitx.fcitx5.android.input.glide.decoder.GlideNeuralReranker
 import org.junit.Assert
@@ -68,6 +69,43 @@ class GlideRerankerTest {
         Assert.assertEquals(0f, changes[0], 1e-6f)
         Assert.assertTrue(changes[1] > 0.5f)
         Assert.assertEquals(9f, changes[2], 0f)
+    }
+
+    /** One number of a key goes through all layers: the first one that describes it, or whatever [sign] says */
+    private fun networkWithKeys(sign: Int, cut: Int = 0): ByteBuffer {
+        val features = GlideNeuralReranker.FEATURE_DIM
+        val signs = GlideMatcher.KEY_SIGNS
+        val own = features + 2
+        val floats = 2 * features + (signs + 1) + 2 + (own + 1) + 2 + 2
+        return ByteBuffer.allocate(48 + 4 * floats - cut).order(ByteOrder.LITTLE_ENDIAN).apply {
+            for (v in listOf(GlideNeuralReranker.MAGIC, GlideNeuralReranker.VERSION_KEYS, 1, features, 1, 1)) putInt(v)
+            putFloat(2f)
+            putFloat(1f)
+            for (v in listOf(signs, 1, 1, 1)) putInt(v)
+            val weights = List(features) { 0f } + List(features) { 1f } +
+                    List(signs) { if (it == sign) 1f else 0f } + listOf(0f, 1f, 0f) +
+                    // the maximum of all keys comes last
+                    List(own) { if (it == own - 1) 1f else 0f } + listOf(0f, 1f, 0f, 1f, 0f)
+            weights.take(floats - cut / 4).forEach(::putFloat)
+            rewind()
+        }
+    }
+
+    @Test
+    fun seesEveryKey() {
+        val reranker = GlideNeuralReranker.load(networkWithKeys(2))
+        Assert.assertTrue(reranker.readsKeys)
+        val size = GlideNeuralReranker.KEYS_SIZE
+        val keys = FloatArray(16 * size)
+        // the second key of the second candidate, and one that does not count because it only has two
+        keys[size + GlideMatcher.KEY_SIGNS + 2] = 3f
+        keys[2 * GlideMatcher.KEY_SIGNS + 2] = 4f
+        val changes = FloatArray(16)
+        val features = FloatArray(16 * GlideNeuralReranker.FEATURE_DIM)
+        reranker.score(features, 2, FloatArray(reranker.scratchSize), changes, keys, IntArray(16) { 2 })
+        Assert.assertEquals(0f, changes[0], 0.01f)
+        Assert.assertTrue(changes[1] > 1f)
+        Assert.assertThrows(IOException::class.java) { GlideNeuralReranker.load(networkWithKeys(2, 4)) }
     }
 
     @Test

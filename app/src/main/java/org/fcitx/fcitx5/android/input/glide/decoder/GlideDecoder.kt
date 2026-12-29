@@ -51,6 +51,8 @@ class GlideDecoder internal constructor(
     private val rerankPool = IntArray(GlideSearch.MAX_RESULTS)
     private val rerankBaseCosts = FloatArray(GlideNeuralReranker.MAX_RERANK_CANDIDATES)
     private val rerankChange = FloatArray(GlideNeuralReranker.MAX_RERANK_CANDIDATES)
+    private val rerankKeyCount = IntArray(GlideNeuralReranker.MAX_RERANK_CANDIDATES)
+    private val rerankKeys = FloatArray(GlideNeuralReranker.MAX_RERANK_CANDIDATES * GlideNeuralReranker.KEYS_SIZE)
     private val rerankStatsBuf = IntArray(7)
     private val featBuf = FloatArray(GlideNeuralReranker.FEATURE_DIM * GlideNeuralReranker.MAX_RERANK_CANDIDATES)
     private val rerankScratch = FloatArray(
@@ -545,7 +547,21 @@ class GlideDecoder internal constructor(
             featBuf[more + GlideMatcher.SIGNS + 1] = min(rarestAux, 20f)
             featBuf[more + GlideMatcher.SIGNS + 2] = worstGramBuf[idx].coerceIn(-5f, 5f)
         }
-        activeReranker.score(featBuf, poolSize, rerankScratch, rerankChange)
+        if (activeReranker.readsKeys) {
+            val matcher = if (thumb != null) thumbMatcher else matcher
+            for (r in 0 until poolSize) {
+                val idx = rerankPool[r]
+                val count = search.letters(idx, letters)
+                // it only knows the last letters it has compared
+                matcher.cost(letters, count)
+                val beforeAux = if (search.resultHasAux[idx]) search.lettersBeforeAux(idx) else 0
+                val auxMask = if (beforeAux != 0) search.auxMask(idx) else 0
+                rerankKeyCount[r] = matcher.keySigns(
+                    letters, count, beforeAux, auxMask, rerankKeys, r * GlideNeuralReranker.KEYS_SIZE
+                )
+            }
+        }
+        activeReranker.score(featBuf, poolSize, rerankScratch, rerankChange, rerankKeys, rerankKeyCount)
         for (r in 0 until poolSize) {
             costs[rerankPool[r]] += rerankChange[r]
         }

@@ -34,11 +34,25 @@ internal class GlideNeuralReranker private constructor(
     private val w2: FloatArray,
     private val b2: FloatArray,
     private val w3: FloatArray,
-    private val b3: FloatArray
+    private val b3: FloatArray,
+    private val keyNet: KeyNet? = null
 ) {
+    /** Makes [size] numbers of each key, see [GlideMatcher.keySigns]. What counts is their sum and their maximum. */
+    private class KeyNet(
+        val hidden: Int, val size: Int, val w1: FloatArray, val b1: FloatArray, val w2: FloatArray, val b2: FloatArray
+    )
+
+    /** Whether it wants to know what the finger did at every key */
+    val readsKeys: Boolean = keyNet != null
+
+    /** Numbers that describe one candidate for the first layer */
+    private val own = FEATURE_DIM + if (keyNet == null) 0 else 2 * keyNet.size
+
     val isActive: Boolean = numModels > 0 && maxDelta > 0f && blendWeight > 0f
 
-    val scratchSize: Int = featDim + h1 + h2 + numModels * h1
+    val scratchSize: Int =
+        if (keyNet == null) featDim + h1 + h2 + numModels * h1
+        else MAX_RERANK_CANDIDATES * own + 2 * h1 + h2 + keyNet.hidden + keyNet.size
 
     /**
      * Writes what is to be added to the costs of [count] candidates to [output]. The network sees the first ones next to
@@ -47,9 +61,16 @@ internal class GlideNeuralReranker private constructor(
      * @param features [FEATURE_DIM] numbers for each candidate, the one with the lowest cost first
      * @param scratch at least [scratchSize] numbers
      */
-    fun score(features: FloatArray, count: Int, scratch: FloatArray, output: FloatArray) {
+    fun score(
+        features: FloatArray, count: Int, scratch: FloatArray, output: FloatArray,
+        keys: FloatArray? = null, keyCounts: IntArray? = null
+    ) {
         output.fill(0f, 0, count)
         if (!isActive) return
+        if (keyNet != null) {
+            scoreWithKeys(keyNet, features, count, scratch, output, keys!!, keyCounts!!)
+            return
+        }
         val d = featDim
         val h1Base = d
         val h2Base = h1Base + h1
@@ -90,6 +111,77 @@ internal class GlideNeuralReranker private constructor(
         }
     }
 
+    private fun scoreWithKeys(
+        net: KeyNet, features: FloatArray, count: Int, scratch: FloatArray, output: FloatArray,
+        keys: FloatArray, keyCounts: IntArray
+    ) {
+        val parts = featDim / own
+        val p1 = net.hidden
+        val p2 = net.size
+        val shared = MAX_RERANK_CANDIDATES * own
+        val first = shared + h1
+        val second = first + h1
+        val key1 = second + h2
+        val key2 = key1 + p1
+        for (c in 0 until MAX_RERANK_CANDIDATES) for (j in 0 until FEATURE_DIM) {
+            scratch[c * own + j] = normalized(if (c < count) features[c * FEATURE_DIM + j] else 0f, j)
+        }
+        for (m in 0 until numModels) {
+            for (c in 0 until MAX_RERANK_CANDIDATES) {
+                val sum = c * own + FEATURE_DIM
+                val highest = sum + p2
+                scratch.fill(0f, sum, highest)
+                scratch.fill(LOWEST, highest, highest + p2)
+                if (c >= count) continue
+                for (k in 0 until keyCounts[c]) {
+                    val from = c * KEYS_SIZE + k * GlideMatcher.KEY_SIGNS
+                    for (i in 0 until p1) {
+                        val row = (m * p1 + i) * GlideMatcher.KEY_SIGNS
+                        var z = net.b1[m * p1 + i]
+                        for (j in 0 until GlideMatcher.KEY_SIGNS) z += net.w1[row + j] * keys[from + j]
+                        scratch[key1 + i] = silu(z)
+                    }
+                    for (i in 0 until p2) {
+                        val row = (m * p2 + i) * p1
+                        var z = net.b2[m * p2 + i]
+                        for (j in 0 until p1) z += net.w2[row + j] * scratch[key1 + j]
+                        z = silu(z)
+                        scratch[sum + i] += z / 4
+                        scratch[highest + i] = max(scratch[highest + i], z)
+                    }
+                }
+            }
+            for (i in 0 until h1) {
+                val row = (m * h1 + i) * featDim
+                var z = b1[m * h1 + i]
+                // the best candidates are the context of all, they are the first ones here
+                for (j in 0 until (parts - 1) * own) z += w1[row + own + j] * scratch[j]
+                scratch[shared + i] = z
+            }
+            for (c in 0 until count) {
+                for (i in 0 until h1) {
+                    val row = (m * h1 + i) * featDim
+                    var z = scratch[shared + i]
+                    for (j in 0 until own) z += w1[row + j] * scratch[c * own + j]
+                    scratch[first + i] = silu(z)
+                }
+                for (i in 0 until h2) {
+                    val row = (m * h2 + i) * h1
+                    var z = b2[m * h2 + i]
+                    for (j in 0 until h1) z += w2[row + j] * scratch[first + j]
+                    scratch[second + i] = silu(z)
+                }
+                var raw = b3[m]
+                for (j in 0 until h2) raw += w3[m * h2 + j] * scratch[second + j]
+                output[c] += maxDelta * tanh(raw / maxDelta)
+            }
+        }
+        for (c in 0 until count) {
+            val change = blendWeight * output[c] / numModels
+            output[c] = if (change.isFinite()) change else 0f
+        }
+    }
+
     private fun normalized(value: Float, j: Int) = if (value.isFinite()) (value - featMean[j]) * featInvStd[j] else 0f
 
     companion object {
@@ -99,7 +191,16 @@ internal class GlideNeuralReranker private constructor(
         private const val MAX_PARTS = 4
         internal const val MAGIC = 0x4E524C47
         internal const val VERSION = 2
+
+        /** With a [KeyNet] */
+        internal const val VERSION_KEYS = 3
+
+        /** Where the maximum of the keys begins, for candidates that don't have any */
+        private const val LOWEST = -1f
         internal const val MAX_RERANK_CANDIDATES = 16
+
+        /** Room for the keys of a candidate, see [GlideMatcher.keySigns] */
+        internal const val KEYS_SIZE = GlideMatcher.MAX_SIGN_KEYS * GlideMatcher.KEY_SIGNS
 
         private const val HEADER_BYTES = 32
         private const val MAX_MODELS = 16
@@ -185,7 +286,7 @@ internal class GlideNeuralReranker private constructor(
                 throw IOException("Invalid glide reranker magic: 0x${Integer.toHexString(magic)}")
             }
             val version = buffer.int
-            if (version != VERSION) {
+            if (version != VERSION && version != VERSION_KEYS) {
                 throw IOException("Unsupported glide reranker version: $version")
             }
             val numModels = buffer.int
@@ -193,7 +294,10 @@ internal class GlideNeuralReranker private constructor(
                 throw IOException("Invalid glide reranker numModels: $numModels")
             }
             val featDim = buffer.int
-            if (featDim % FEATURE_DIM != 0 || featDim / FEATURE_DIM !in 1..MAX_PARTS) {
+            // the size of the first layer follows from the other sizes in version 3
+            if (version == VERSION_KEYS) {
+                if (featDim != FEATURE_DIM) throw IOException("Invalid glide reranker featDim: $featDim")
+            } else if (featDim % FEATURE_DIM != 0 || featDim / FEATURE_DIM !in 1..MAX_PARTS) {
                 throw IOException("Invalid glide reranker featDim: $featDim")
             }
             val h1 = buffer.int
@@ -226,6 +330,8 @@ internal class GlideNeuralReranker private constructor(
             if (!maxDelta.isFinite() || maxDelta < 0f || !blendWeight.isFinite() || blendWeight < 0f) {
                 throw IOException("Invalid glide reranker hyperparameters: maxDelta=$maxDelta, blendWeight=$blendWeight")
             }
+
+            if (version == VERSION_KEYS) return loadWithKeys(buffer, numModels, h1, h2, maxDelta, blendWeight)
 
             val perModelFloats = h1 * featDim + h1 + h2 * h1 + h2 + h2 + 1
             val expectedBytes = (2 * featDim + numModels * perModelFloats) * 4
@@ -274,6 +380,35 @@ internal class GlideNeuralReranker private constructor(
                 b2 = b2,
                 w3 = w3,
                 b3 = b3
+            )
+        }
+
+        private fun loadWithKeys(
+            buffer: ByteBuffer, numModels: Int, h1: Int, h2: Int, maxDelta: Float, blendWeight: Float
+        ): GlideNeuralReranker {
+            if (buffer.remaining() < 16) throw IOException("Truncated glide reranker header")
+            val signs = buffer.int
+            val p1 = buffer.int
+            val p2 = buffer.int
+            val parts = buffer.int
+            if (signs != GlideMatcher.KEY_SIGNS || p1 !in 1..MAX_HIDDEN || p2 !in 1..MAX_HIDDEN || parts !in 1..MAX_PARTS) {
+                throw IOException("Invalid glide reranker key dimensions: $signs, $p1, $p2, $parts")
+            }
+            val d = parts * (FEATURE_DIM + 2 * p2)
+            val sizes = intArrayOf(p1 * signs, p1, p2 * p1, p2, h1 * d, h1, h2 * h1, h2, h2, 1)
+            val expected = (2L * FEATURE_DIM + numModels.toLong() * sizes.sum()) * 4
+            if (buffer.remaining() < expected) {
+                throw IOException("Truncated glide reranker weights: have ${buffer.remaining()}, need $expected")
+            }
+            val mean = FloatArray(FEATURE_DIM) { buffer.float }
+            val invStd = FloatArray(FEATURE_DIM) { buffer.float }
+            val w = sizes.map { FloatArray(numModels * it) }
+            for (m in 0 until numModels) for ((i, size) in sizes.withIndex()) {
+                for (k in m * size until (m + 1) * size) w[i][k] = buffer.float
+            }
+            return GlideNeuralReranker(
+                numModels, d, h1, h2, maxDelta, blendWeight.coerceIn(0f, 1f), mean, invStd,
+                w[4], w[5], w[6], w[7], w[8], w[9], KeyNet(p1, p2, w[0], w[1], w[2], w[3])
             )
         }
 

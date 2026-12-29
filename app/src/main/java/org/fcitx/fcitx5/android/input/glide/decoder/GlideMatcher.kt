@@ -718,6 +718,65 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
         out[offset + 10] = weakRepeat.coerceIn(0f, 4f)
     }
 
+    /**
+     * Describes what the finger did at every key of the letters that were given to [cost] just before: [KEY_SIGNS] numbers
+     * for each of them. Costs only say how unlikely a trace is, this says why.
+     * @param beforeAux bits of the letters before auxiliary ones
+     * @param auxMask bits of the auxiliary letters
+     * @return number of keys, at most [MAX_SIGN_KEYS]
+     */
+    fun keySigns(letters: ByteArray, count: Int, beforeAux: Int, auxMask: Int, out: FloatArray, offset: Int): Int {
+        val keys = min(keyCount, MAX_SIGN_KEYS)
+        var beforeAuxKeys = 0
+        var auxKeys = 0
+        var i = 0
+        for (k in 0 until keyCount) {
+            // the only key is both start and end
+            if (i >= count) break
+            while (i < count && letters[i].toInt() == key[k]) {
+                if ((beforeAux ushr i and 1) != 0) beforeAuxKeys = beforeAuxKeys or (1 shl k)
+                if ((auxMask ushr i and 1) != 0) auxKeys = auxKeys or (1 shl k)
+                i++
+            }
+        }
+        for (k in 0 until keys) {
+            val point = points[k]
+            val o = offset + k * KEY_SIGNS
+            val dx = trace.x[point] - trace.keyX[key[k]] - meanX[k] - cShiftX[k]
+            val dy = trace.y[point] - trace.keyY[key[k]] - meanY[k] - cShiftY[k]
+            val next = if (k + 1 < keyCount) k + 1 else k
+            val inX = if (k == 0) 0f else directionX[k]
+            val inY = if (k == 0) 0f else directionY[k]
+            val outX = if (next == k) 0f else directionX[next]
+            val outY = if (next == k) 0f else directionY[next]
+            out[o] = dx
+            out[o + 1] = dy
+            // along and across the way to this key and from it
+            out[o + 2] = dx * inX + dy * inY
+            out[o + 3] = dx * inY - dy * inX
+            out[o + 4] = dx * outX + dy * outY
+            out[o + 5] = dx * outY - dy * outX
+            out[o + 6] = min(distanceCost(k, point), 12f) / 4
+            out[o + 7] = maxSlowdown3[point]
+            out[o + 8] = (trace.dwell[point] - normalDwell[k]).coerceIn(-3f, 3f)
+            out[o + 9] = ln(1 + max(trace.restNear(point), trace.restNear(leavePoints[k])) / 100)
+            out[o + 10] = trace.turn[point]
+            out[o + 11] = inX * outX + inY * outY
+            out[o + 12] = if (k == 0) 0f else min(distance[k], 9f) / 3
+            out[o + 13] = if (next == k) 0f else min(distance[next], 9f) / 3
+            out[o + 14] = if (k == 0) 0f else min(bendCost(leavePoints[k - 1], point), 12f) / 4
+            out[o + 15] = if (k == 0) 1f else 0f
+            out[o + 16] = if (k == keyCount - 1) 1f else 0f
+            out[o + 17] = min(stays[k], 2).toFloat()
+            out[o + 18] = if (hasMoved[k]) 1f else 0f
+            out[o + 19] = if ((auxKeys ushr k and 1) != 0) 1f else 0f
+            out[o + 20] = if ((beforeAuxKeys ushr k and 1) != 0) 1f else 0f
+            out[o + 21] = (trace.keyX[key[k]] - trace.keyX[LETTER_Q]) / 5 - 1
+            for (j in o until o + KEY_SIGNS) out[j] = if (out[j].isFinite()) out[j].coerceIn(-SIGN_LIMIT, SIGN_LIMIT) else 0f
+        }
+        return keys
+    }
+
     /** Takes the offset, thumb reach residual, and error scale into account that all keys have in common */
     private fun finish(keys: Int, total: Float): Float {
         val size = trace.size
@@ -817,6 +876,12 @@ internal class GlideMatcher(private val parameters: GlideParameters) {
 
         /** Length of what [signs] writes */
         const val SIGNS = 11
+
+        /** Numbers for each key, see [keySigns] */
+        const val KEY_SIGNS = 22
+        const val MAX_SIGN_KEYS = 16
+        private const val SIGN_LIMIT = 4f
+        private const val LETTER_Q = 'q' - 'a'
 
         /** in key widths */
         private const val MAX_DISTANCE = 1.5f
